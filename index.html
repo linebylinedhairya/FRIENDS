@@ -45,6 +45,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:10px 16px;border-radius:10px;display:none;gap:14px;align-items:center;z-index:9}
 #toast button{background:transparent;border:0;color:var(--ac);font:inherit;font-weight:700;cursor:pointer}
 </style>
+<link rel="manifest" href="./manifest.webmanifest">
 </head>
 <body>
 <div class="wrap" id="app"></div>
@@ -84,7 +85,7 @@ function boot() {
     return;
   }
   firebase.initializeApp(firebaseConfig);
-  db = firebase.firestore();
+  db = firebase.firestore(); db.enablePersistence({synchronizeTabs:true}).catch(() => {});
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('squad')); } catch (e) {}
   if (saved && saved.code && saved.name) start(saved.code, saved.name, saved.pin || ''); else joinScreen();
@@ -334,7 +335,7 @@ function runRecur() {
     if (r.last === m || now.getDate() < r.day) return;
     const id = 'rec_' + r.id + '_' + m;
     G.collection('recur').doc(r.id).update({last: m});
-    if (!S.expenses.some(e => e.id === id)) { const {id: _i, last, day, by, ...e} = r; G.collection('expenses').doc(id).set({...e, ts: Date.now(), auto: true}); }
+    if (!S.expenses.some(e => e.id === id)) { const {id: _i, last, day, by, ...e} = r; G.collection('expenses').doc(id).set({...e, tripId: (featureState.group.activeTripId || 'trip_legacy'), ts: Date.now(), auto: true}); }
   });
 }
 const shr = (e, p) => e.shares ? (e.shares[p] || 0) : e.amount / e.split.length;
@@ -379,15 +380,15 @@ const acts = {
     const f = $('#rc') && $('#rc').files[0], img = f ? await shrink(f) : null;
     if (editId) { G.collection('expenses').doc(editId).update({desc, amount, paidBy, split, cat, shares: shares || firebase.firestore.FieldValue.delete(), ...(img ? {img} : {})}); logA('edited "' + desc + '"'); editId = null; shell(); }
     else {
-      G.collection('expenses').add({desc, amount, paidBy, split, cat, ...(shares ? {shares} : {}), ...(img ? {img} : {}), ts: Date.now()}); logA('added "' + desc + '" ' + money(amount));
+      G.collection('expenses').add({desc, amount, paidBy, split, cat, ...(shares ? {shares} : {}), ...(img ? {img} : {}), tripId: (featureState.group.activeTripId || 'trip_legacy'), ts: Date.now()}); logA('added "' + desc + '" ' + money(amount));
       if ($('#rp') && $('#rp').checked) { const now = new Date(); G.collection('recur').add({desc, amount, paidBy, split, cat, ...(shares ? {shares} : {}), day: Math.min(28, Math.max(1, parseInt(val('rd')) || 1)), last: now.getFullYear() * 100 + now.getMonth() + 1, by: me}); }
       shell();
     }
   },
   editExp(d) { editId = d.id; shell(); window.scrollTo(0, 0); },
   cancelEdit() { editId = null; shell(); },
-  settle(d) { const a = payAmt(d); if (a) { G.collection('expenses').add({type: 'settle', from: d.from, to: d.to, amount: a, ts: Date.now()}); logA('received ' + money(a) + ' from ' + d.from); } },
-  paid(d) { const a = payAmt(d); if (a) { G.collection('expenses').add({type: 'settle', status: 'pending', from: d.from, to: d.to, amount: a, ts: Date.now()}); logA('says they paid ' + d.to + ' ' + money(a)); } },
+  settle(d) { const a = payAmt(d); if (a) { G.collection('expenses').add({type: 'settle', from: d.from, to: d.to, amount: a, tripId: (featureState.group.activeTripId || 'trip_legacy'), ts: Date.now()}); logA('received ' + money(a) + ' from ' + d.from); } },
+  paid(d) { const a = payAmt(d); if (a) { G.collection('expenses').add({type: 'settle', status: 'pending', from: d.from, to: d.to, amount: a, tripId: (featureState.group.activeTripId || 'trip_legacy'), ts: Date.now()}); logA('says they paid ' + d.to + ' ' + money(a)); } },
   confirm(d) { const e = S.expenses.find(x => x.id === d.id); G.collection('expenses').doc(d.id).update({status: 'confirmed'}); if (e) logA('confirmed ' + money(e.amount) + ' from ' + e.from); },
   showImg(d) { const e = S.expenses.find(x => x.id === d.id); if (e && /^data:image\/jpeg;base64,/.test(e.img || '')) { const w = window.open(); if (w) { const i = w.document.createElement('img'); i.src = e.img; i.style.maxWidth = '100%'; w.document.body.appendChild(i); } } },
   editG(d) { const x = S.goals.find(y => y.id === d.id), t = (prompt('Goal name', x.title) || '').trim(); if (t) G.collection('goals').doc(d.id).update({title: t}); },
@@ -471,5 +472,6 @@ setInterval(() => {
 }, 1000);
 boot();
 </script>
+<script src="./features.js"></script>
 </body>
 </html>
