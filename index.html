@@ -186,6 +186,8 @@ function shell() {
 function fill() {
   const el = $('#list');
   if (!el) return;
+  const f = document.activeElement;
+  if (f && f.tagName === 'INPUT' && el.contains(f)) return;
   if (tab === 'exp') el.innerHTML = expView();
   else if (tab === 'goal') el.innerHTML = goalView();
   else el.innerHTML = studyView();
@@ -201,19 +203,24 @@ function expView() {
   const pendHtml = pend.map(e => e.to === me
     ? `<div class="card row"><span><b>${esc(e.from)}</b> says they paid you ${money(e.amount)}</span><span><button class="b" data-a="confirm" data-id="${e.id}">Confirm</button> <button class="g" data-a="del" data-c="expenses" data-id="${e.id}">Reject</button></span></div>`
     : `<div class="card row"><span class="mu">${esc(e.from)} paid ${esc(e.to)} ${money(e.amount)}. Waiting for ${esc(e.to)} to confirm.</span>${e.from === me ? `<button class="g" data-a="del" data-c="expenses" data-id="${e.id}">Cancel</button>` : ''}</div>`).join('');
-  const owes = ds.length ? ds.map(d => {
+  const owes = ds.length ? ds.map((d, i) => {
     const wait = pend.some(p => p.from === d.from && p.to === d.to);
-    const at = `data-from="${esc(d.from)}" data-to="${esc(d.to)}" data-amt="${d.amt}"`;
-    const btn = wait ? '' : d.from === me ? `<button class="g" data-a="paid" ${at}>I paid</button>` : d.to === me ? `<button class="g" data-a="settle" ${at}>Mark received</button>` : '';
-    return `<div class="card row"><span><b>${esc(d.from)}</b> pays <b>${esc(d.to)}</b> <span class="neg">${money(d.amt)}</span></span>${btn}</div>`;
+    const paidSoFar = S.expenses.filter(e => e.type === 'settle' && e.status !== 'pending' && e.from === d.from && e.to === d.to).reduce((s, e) => s + e.amount, 0);
+    const left = Math.round(d.amt * 100) / 100;
+    const at = `data-i="${i}" data-from="${esc(d.from)}" data-to="${esc(d.to)}" data-amt="${left}"`;
+    const mineRow = d.from === me || d.to === me;
+    const form = wait ? '<div class="mu">Payment waiting for confirmation.</div>' : mineRow
+      ? `<div class="row" style="margin-top:6px"><input id="pa${i}" type="number" inputmode="decimal" value="${left}" aria-label="Amount paid" style="flex:1"><button class="g" data-a="${d.from === me ? 'paid' : 'settle'}" ${at}>${d.from === me ? 'I paid this' : 'Got this'}</button></div>` : '';
+    const prog = paidSoFar > 0 ? `<div class="mu">Paid ${money(paidSoFar)} of ${money(left + paidSoFar)} · ${money(left)} left</div>` : '';
+    return `<div class="card"><div><b>${esc(d.from)}</b> pays <b>${esc(d.to)}</b> <span class="neg">${money(left)}</span></div>${prog}${form}</div>`;
   }).join('') : '<div class="card mu">Everyone is settled up.</div>';
   const real = S.expenses.filter(e => e.type !== 'settle'), tot = real.reduce((s, e) => s + e.amount, 0), by = {};
   real.forEach(e => by[e.cat || 'Other'] = (by[e.cat || 'Other'] || 0) + e.amount);
   const tots = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="mu row"><span>${esc(c)}</span><span>${money(v)}</span></div><div class="bar" style="width:${Math.max(3, Math.round(v / tot * 100))}%"></div>`).join('');
   const hist = S.expenses.filter(e => e.status !== 'pending').sort((a, b) => (b.ts || 0) - (a.ts || 0)).map(e => e.type === 'settle'
     ? `<div class="card row"><span class="mu">✓ ${esc(e.from)} paid ${esc(e.to)} ${money(e.amount)}</span>${xbtn(e)}</div>`
-    : `<div class="card row"><span><b>${esc(e.desc)}</b> ${money(e.amount)} <span class="tag">${esc(e.cat || 'Other')}</span><br><span class="mu">${esc(e.paidBy)} paid · split ${e.split.length} way${e.split.length === 1 ? '' : 's'}</span></span><span>${e.paidBy === me ? `<button class="g" data-a="editExp" data-id="${e.id}">Edit</button>` : ''}${xbtn(e)}</span></div>`).join('');
-  return `<div class="card"><div class="sum">${mine}</div></div>
+    : `<div class="card row"><span><b>${esc(e.desc)}</b> ${money(e.amount)} <span class="tag">${esc(e.cat || 'Other')}</span><br><span class="mu">${esc(e.paidBy)} paid · split ${e.split.length} way${e.split.length === 1 ? '' : 's'} · ${money(e.amount / e.split.length)} each</span></span><span>${e.paidBy === me ? `<button class="g" data-a="editExp" data-id="${e.id}">Edit</button>` : ''}${xbtn(e)}</span></div>`).join('');
+  return `<div class="card"><div class="sum">${mine}</div><div class="mu">You paid ${money(real.filter(e => e.paidBy === me).reduce((s, e) => s + e.amount, 0))} in total · your share ${money(real.filter(e => e.split.includes(me)).reduce((s, e) => s + e.amount / e.split.length, 0))}</div></div>
   ${pendHtml ? `<h2>To confirm</h2>${pendHtml}` : ''}
   <h2>Who owes who</h2>${owes}<button class="g" data-a="share">Copy summary for WhatsApp</button>
   <h2>Spending: ${money(tot)}</h2>${tots ? `<div class="card">${tots}</div>` : '<div class="mu">Nothing yet.</div>'}
@@ -251,6 +258,13 @@ function studyView() {
   return `<h2>Deadlines</h2>${dl || '<div class="mu">No deadlines yet.</div>'}<h2>Group to-do</h2>${td || '<div class="mu">Nothing to do yet.</div>'}`;
 }
 
+function payAmt(d) {
+  const a = Math.round(parseFloat(val('pa' + d.i)) * 100) / 100, left = parseFloat(d.amt);
+  if (!(a > 0)) { alert('Enter how much was paid.'); return 0; }
+  if (a > left + 0.01) { alert('That is more than the ' + money(left) + ' that is left.'); return 0; }
+  return a;
+}
+
 function toast(msg, undo) {
   const t = $('#toast'); t.innerHTML = esc(msg) + (undo ? ' <button data-a="undo">Undo</button>' : '');
   t.style.display = 'flex'; clearTimeout(toastT); toastT = setTimeout(() => t.style.display = 'none', 8000);
@@ -272,8 +286,8 @@ const acts = {
   },
   editExp(d) { editId = d.id; shell(); window.scrollTo(0, 0); },
   cancelEdit() { editId = null; shell(); },
-  settle(d) { G.collection('expenses').add({type: 'settle', from: d.from, to: d.to, amount: parseFloat(d.amt), ts: Date.now()}); },
-  paid(d) { G.collection('expenses').add({type: 'settle', status: 'pending', from: d.from, to: d.to, amount: parseFloat(d.amt), ts: Date.now()}); },
+  settle(d) { const a = payAmt(d); if (a) G.collection('expenses').add({type: 'settle', from: d.from, to: d.to, amount: a, ts: Date.now()}); },
+  paid(d) { const a = payAmt(d); if (a) G.collection('expenses').add({type: 'settle', status: 'pending', from: d.from, to: d.to, amount: a, ts: Date.now()}); },
   confirm(d) { G.collection('expenses').doc(d.id).update({status: 'confirmed'}); },
   share() {
     const ds = debts();
