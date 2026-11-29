@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Squad</title>
+<style>
+:root{--bg:#f6f7f4;--card:#fff;--tx:#1d2420;--mu:#68726b;--ac:#1f7a5a;--ac2:#e8f3ee;--bd:#dfe3dd;--bad:#b3402f;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#141815;--card:#1d231f;--tx:#e9eee9;--mu:#98a39b;--ac:#4bc093;--ac2:#22332b;--bd:#2c352f;--bad:#e5806f;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:20px 0 8px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
+.mu{color:var(--mu);font-size:14px}
+.tabs{display:flex;gap:6px;margin-bottom:14px}
+.tabs button{flex:1;padding:10px;border:1px solid var(--bd);background:var(--card);color:var(--tx);border-radius:8px;font:inherit;cursor:pointer}
+.tabs button.on{background:var(--ac);border-color:var(--ac);color:#fff}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:12px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+input,select{width:100%;padding:10px;margin:4px 0;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx);font:inherit}
+button.b{padding:10px 14px;border:0;border-radius:8px;background:var(--ac);color:#fff;font:inherit;cursor:pointer}
+button.g{padding:6px 10px;border:1px solid var(--bd);border-radius:8px;background:transparent;color:var(--tx);font:inherit;font-size:14px;cursor:pointer}
+button.x{border:0;background:transparent;color:var(--bad);cursor:pointer;font-size:18px;padding:2px 8px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.chips label{display:flex;align-items:center;gap:4px;padding:4px 10px;border:1px solid var(--bd);border-radius:20px;font-size:14px}
+.chips input{width:auto;margin:0}
+.pos{color:var(--ac)}.neg{color:var(--bad)}
+.pill{display:inline-block;background:var(--ac2);color:var(--ac);border-radius:20px;padding:2px 10px;font-size:13px}
+.done{text-decoration:line-through;color:var(--mu)}
+.warn{background:var(--ac2);border-radius:10px;padding:14px}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// ====== PASTE YOUR FIREBASE KEYS HERE (Project settings > Your apps > Web app) ======
+const firebaseConfig = {
+  apiKey: "AIzaSyCndenzjTCx6zQUqKJdt6o0e7uiWt_ts8Q",
+  authDomain: "friends-without-benifits.firebaseapp.com",
+  projectId: "friends-without-benifits",
+  appId: "1:1038927024452:web:bd49a1207d3126893f4711"
+};
+// ===================================================================================
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = n => '₹' + (Math.round(n * 100) / 100).toLocaleString('en-IN');
+const pad = n => String(n).padStart(2, '0');
+const dstr = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const dkey = d => 'd' + dstr(d).replace(/-/g, '');
+const KEYS = ['members', 'expenses', 'goals', 'deadlines', 'todos'];
+
+let db, G, me, tab = 'exp', memberCount = -1;
+const S = {members: [], expenses: [], goals: [], deadlines: [], todos: []};
+
+/* ---------- start ---------- */
+function ready() { return !firebaseConfig.apiKey.startsWith('PASTE'); }
+
+function boot() {
+  const app = $('#app');
+  if (!ready()) {
+    app.innerHTML = '<h1>Squad</h1><div class="warn">Firebase keys are missing. Open <b>index.html</b> and paste your keys into <b>firebaseConfig</b> near the bottom, then reload.</div>';
+    return;
+  }
+  firebase.initializeApp(firebaseConfig);
+  db = firebase.firestore();
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('squad')); } catch (e) {}
+  if (saved && saved.code && saved.name) start(saved.code, saved.name); else joinScreen();
+}
+
+function joinScreen() {
+  $('#app').innerHTML = `<h1>Squad</h1><p class="mu">Expenses, goals and study plans for your group.</p>
+  <div class="card"><label>Group code<input id="jc" placeholder="e.g. goa-trip-7421" autocomplete="off"></label>
+  <label>Your name<input id="jn" placeholder="e.g. Rahul" autocomplete="off"></label>
+  <p class="mu">New code creates a new group. Share the same code with friends so they join yours. Use a code that's hard to guess.</p>
+  <button class="b" data-a="join">Join group</button></div>`;
+}
+
+function start(code, name) {
+  code = code.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-');
+  name = name.trim();
+  try { localStorage.setItem('squad', JSON.stringify({code, name})); } catch (e) {}
+  me = name;
+  G = db.collection('groups').doc(code);
+  G.collection('members').doc(name.toLowerCase()).set({name});
+  KEYS.forEach(k => G.collection(k).onSnapshot(sn => {
+    S[k] = sn.docs.map(d => ({id: d.id, ...d.data()}));
+    if (k === 'members') S.members.sort((a, b) => a.name.localeCompare(b.name));
+    if (k === 'members' && S.members.length !== memberCount) { memberCount = S.members.length; shell(); } else fill();
+  }));
+  shell();
+}
+
+/* ---------- helpers ---------- */
+const names = () => S.members.map(m => m.name);
+
+function balances() {
+  const n = {};
+  names().forEach(x => n[x] = 0);
+  S.expenses.forEach(e => {
+    if (e.type === 'settle') { n[e.from] = (n[e.from] || 0) + e.amount; n[e.to] = (n[e.to] || 0) - e.amount; }
+    else { const sh = e.amount / e.split.length; n[e.paidBy] = (n[e.paidBy] || 0) + e.amount; e.split.forEach(p => n[p] = (n[p] || 0) - sh); }
+  });
+  return n;
+}
+
+function debts() {
+  const n = balances(), cr = [], de = [];
+  for (const k in n) { const v = Math.round(n[k] * 100) / 100; if (v > 0.01) cr.push([k, v]); else if (v < -0.01) de.push([k, -v]); }
+  cr.sort((a, b) => b[1] - a[1]); de.sort((a, b) => b[1] - a[1]);
+  const out = []; let i = 0, j = 0;
+  while (i < cr.length && j < de.length) {
+    const x = Math.min(cr[i][1], de[j][1]);
+    out.push({from: de[j][0], to: cr[i][0], amt: x});
+    cr[i][1] -= x; de[j][1] -= x;
+    if (cr[i][1] < 0.01) i++;
+    if (de[j][1] < 0.01) j++;
+  }
+  return out;
+}
+
+function streak(goal, name) {
+  const days = goal.days || {};
+  const d = new Date();
+  if (!(days[dkey(d)] || []).includes(name)) d.setDate(d.getDate() - 1);
+  let c = 0;
+  while ((days[dkey(d)] || []).includes(name)) { c++; d.setDate(d.getDate() - 1); }
+  return c;
+}
+
+const total = name => S.goals.reduce((s, g) => s + Object.values(g.days || {}).filter(a => a.includes(name)).length, 0);
+
+/* ---------- views ---------- */
+function shell() {
+  const chips = names().map(n => `<label><input type="checkbox" class="sp" value="${esc(n)}" checked>${esc(n)}</label>`).join('');
+  const opts = names().map(n => `<option ${n === me ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  const forms = {
+    exp: `<div class="card"><input id="ed" placeholder="What was it for? (dinner, cab...)"><input id="ea" type="number" inputmode="decimal" placeholder="Amount in ₹">
+      <label class="mu">Paid by<select id="ep">${opts}</select></label><div class="mu">Split between</div><div class="chips">${chips}</div>
+      <button class="b" data-a="addExp">Add expense</button></div>`,
+    goal: `<div class="card"><div class="row"><input id="gt" placeholder="New goal (gym, study 2 hrs...)"><button class="b" data-a="addGoal">Add</button></div></div>`,
+    study: `<div class="card"><div class="mu">Add a deadline</div><input id="dt" placeholder="Title (DBMS exam, assignment 3...)"><input id="dd" type="date">
+      <button class="b" data-a="addDl">Add deadline</button></div>
+      <div class="card"><div class="mu">Add a to-do</div><input id="tt" placeholder="Task"><select id="tw"><option value="">Anyone</option>${opts}</select>
+      <button class="b" data-a="addTodo">Add to-do</button></div>`
+  };
+  $('#app').innerHTML = `<div class="top"><div><h1>Squad</h1><div class="mu">${esc(G.id)} · you are ${esc(me)} · ${S.members.length} member${S.members.length === 1 ? '' : 's'}</div></div>
+    <button class="g" data-a="leave">Leave</button></div>
+    <div class="tabs"><button data-a="tab" data-t="exp" class="${tab === 'exp' ? 'on' : ''}">Expenses</button>
+    <button data-a="tab" data-t="goal" class="${tab === 'goal' ? 'on' : ''}">Goals</button>
+    <button data-a="tab" data-t="study" class="${tab === 'study' ? 'on' : ''}">Study</button></div>
+    ${forms[tab]}<div id="list"></div>`;
+  fill();
+}
+
+function fill() {
+  const el = $('#list');
+  if (!el) return;
+  if (tab === 'exp') el.innerHTML = expView();
+  else if (tab === 'goal') el.innerHTML = goalView();
+  else el.innerHTML = studyView();
+}
+
+function expView() {
+  const ds = debts();
+  const owes = ds.length ? ds.map(d => `<div class="card row"><span><b>${esc(d.from)}</b> pays <b>${esc(d.to)}</b> <span class="neg">${money(d.amt)}</span></span>
+    <button class="g" data-a="settle" data-from="${esc(d.from)}" data-to="${esc(d.to)}" data-amt="${d.amt}">Settle</button></div>`).join('')
+    : '<div class="card mu">Everyone is settled up.</div>';
+  const hist = S.expenses.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0)).map(e => e.type === 'settle'
+    ? `<div class="card row"><span class="mu">${esc(e.from)} paid ${esc(e.to)} ${money(e.amount)}</span><button class="x" data-a="del" data-c="expenses" data-id="${e.id}" aria-label="Delete">×</button></div>`
+    : `<div class="card row"><span><b>${esc(e.desc)}</b> ${money(e.amount)}<br><span class="mu">${esc(e.paidBy)} paid · split ${e.split.length} way${e.split.length === 1 ? '' : 's'}</span></span>
+      <button class="x" data-a="del" data-c="expenses" data-id="${e.id}" aria-label="Delete">×</button></div>`).join('');
+  return `<h2>Who owes who</h2>${owes}<h2>History</h2>${hist || '<div class="mu">No expenses yet.</div>'}`;
+}
+
+function goalView() {
+  const today = dkey(new Date());
+  const board = names().map(n => {
+    const best = Math.max(0, ...S.goals.map(g => streak(g, n)));
+    return {n, t: total(n), best};
+  }).sort((a, b) => b.t - a.t || b.best - a.best);
+  const lb = board.map((b, i) => `<div class="card row"><span>${i + 1}. <b>${esc(b.n)}</b></span><span class="mu">${b.t} check-ins · best streak ${b.best}</span></div>`).join('');
+  const goals = S.goals.map(g => {
+    const done = ((g.days || {})[today] || []).includes(me);
+    const st = names().map(n => `${esc(n)} ${streak(g, n)}`).join(' · ');
+    return `<div class="card"><div class="row"><b>${esc(g.title)}</b><span><button class="${done ? 'g' : 'b'}" data-a="check" data-id="${g.id}" data-done="${done ? 1 : 0}">${done ? 'Undo today' : 'Check in'}</button>
+      <button class="x" data-a="del" data-c="goals" data-id="${g.id}" aria-label="Delete goal">×</button></span></div><div class="mu">Streaks: ${st}</div></div>`;
+  }).join('');
+  return `<h2>Goals</h2>${goals || '<div class="mu">No goals yet. Add one above.</div>'}<h2>Leaderboard</h2>${lb || '<div class="mu">Nobody yet.</div>'}`;
+}
+
+function studyView() {
+  const t0 = new Date().setHours(0, 0, 0, 0);
+  const dl = S.deadlines.slice().sort((a, b) => a.date.localeCompare(b.date)).map(d => {
+    const left = Math.round((new Date(d.date + 'T00:00') - t0) / 864e5);
+    const tag = left < 0 ? 'passed' : left === 0 ? 'today' : left + ' day' + (left === 1 ? '' : 's') + ' left';
+    return `<div class="card row"><span><b>${esc(d.title)}</b><br><span class="mu">${esc(d.date)}</span></span><span><span class="pill">${tag}</span>
+      <button class="x" data-a="del" data-c="deadlines" data-id="${d.id}" aria-label="Delete">×</button></span></div>`;
+  }).join('');
+  const td = S.todos.slice().sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || (a.ts || 0) - (b.ts || 0)).map(t =>
+    `<div class="card row"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" style="width:auto;margin:0" data-a="todo" data-id="${t.id}" ${t.done ? 'checked' : ''}>
+      <span class="${t.done ? 'done' : ''}">${esc(t.text)} ${t.who ? `<span class="mu">(${esc(t.who)})</span>` : ''}</span></label>
+      <button class="x" data-a="del" data-c="todos" data-id="${t.id}" aria-label="Delete">×</button></div>`).join('');
+  return `<h2>Deadlines</h2>${dl || '<div class="mu">No deadlines yet.</div>'}<h2>Group to-do</h2>${td || '<div class="mu">Nothing to do yet.</div>'}`;
+}
+
+/* ---------- actions ---------- */
+const val = id => ($('#' + id).value || '').trim();
+const acts = {
+  join() { const c = val('jc'), n = val('jn'); if (!c || !n) return alert('Enter a group code and your name.'); start(c, n); },
+  leave() { try { localStorage.removeItem('squad'); } catch (e) {} location.reload(); },
+  tab(d) { tab = d.t; shell(); },
+  addExp() {
+    const desc = val('ed'), amount = parseFloat(val('ea')), paidBy = val('ep');
+    const split = [...document.querySelectorAll('.sp:checked')].map(x => x.value);
+    if (!desc || !(amount > 0) || !split.length) return alert('Add a description, an amount and at least one person to split with.');
+    G.collection('expenses').add({desc, amount, paidBy, split, ts: Date.now()});
+    $('#ed').value = ''; $('#ea').value = '';
+  },
+  settle(d) { G.collection('expenses').add({type: 'settle', from: d.from, to: d.to, amount: parseFloat(d.amt), ts: Date.now()}); },
+  addGoal() { const t = val('gt'); if (t) { G.collection('goals').add({title: t, days: {}}); $('#gt').value = ''; } },
+  check(d) {
+    const f = firebase.firestore.FieldValue;
+    G.collection('goals').doc(d.id).update('days.' + dkey(new Date()), d.done === '1' ? f.arrayRemove(me) : f.arrayUnion(me));
+  },
+  addDl() { const t = val('dt'), d = val('dd'); if (!t || !d) return alert('Add a title and a date.'); G.collection('deadlines').add({title: t, date: d}); $('#dt').value = ''; },
+  addTodo() { const t = val('tt'); if (t) { G.collection('todos').add({text: t, who: val('tw'), done: false, ts: Date.now()}); $('#tt').value = ''; } },
+  todo(d) { const t = S.todos.find(x => x.id === d.id); if (t) G.collection('todos').doc(d.id).update({done: !t.done}); },
+  del(d) { if (confirm('Delete this?')) G.collection(d.c).doc(d.id).delete(); }
+};
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]');
+  if (!b || b.type === 'checkbox') return;
+  if (acts[b.dataset.a]) acts[b.dataset.a](b.dataset);
+});
+document.addEventListener('change', e => {
+  if (e.target.dataset.a === 'todo') acts.todo(e.target.dataset);
+});
+
+boot();
+</script>
+</body>
+</html>
