@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Squad</title>
+<meta name="theme-color" content="#1f7a5a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <style>
 :root{--bg:#f6f7f4;--card:#fff;--tx:#1d2420;--mu:#68726b;--ac:#1f7a5a;--ac2:#e8f3ee;--bd:#dfe3dd;--bad:#b3402f;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--bg:#141815;--card:#1d231f;--tx:#e9eee9;--mu:#98a39b;--ac:#4bc093;--ac2:#22332b;--bd:#2c352f;--bad:#e5806f;color-scheme:dark}}
@@ -30,10 +33,20 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .pill{display:inline-block;background:var(--ac2);color:var(--ac);border-radius:20px;padding:2px 10px;font-size:13px}
 .done{text-decoration:line-through;color:var(--mu)}
 .warn{background:var(--ac2);border-radius:10px;padding:14px}
+.card{border-radius:12px}
+.hd{background:var(--ac);color:var(--bg);border-radius:14px;padding:14px 16px}
+.hd h1,.hd .mu{color:var(--bg)}.hd .mu{opacity:.85}
+.hd .g{color:var(--bg);border-color:var(--bg)}
+.sum{font-size:20px;font-weight:600}
+.tag{font-size:12px;background:var(--ac2);color:var(--ac);border-radius:20px;padding:1px 8px;margin-left:4px}
+.bar{height:6px;border-radius:4px;background:var(--ac);margin:2px 0 8px}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:10px 16px;border-radius:10px;display:none;gap:14px;align-items:center;z-index:9}
+#toast button{background:transparent;border:0;color:var(--ac);font:inherit;font-weight:700;cursor:pointer}
 </style>
 </head>
 <body>
 <div class="wrap" id="app"></div>
+<div id="toast"></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -55,7 +68,8 @@ const dstr = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.ge
 const dkey = d => 'd' + dstr(d).replace(/-/g, '');
 const KEYS = ['members', 'expenses', 'goals', 'deadlines', 'todos'];
 
-let db, G, me, tab = 'exp', memberCount = -1;
+const CATS = ['Food', 'Travel', 'Rent', 'Fun', 'Shopping', 'Other'];
+let db, G, me, tab = 'exp', memberCount = -1, editId = null, lastDel = null, toastT;
 const S = {members: [], expenses: [], goals: [], deadlines: [], todos: []};
 
 /* ---------- start ---------- */
@@ -71,23 +85,29 @@ function boot() {
   db = firebase.firestore();
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('squad')); } catch (e) {}
-  if (saved && saved.code && saved.name) start(saved.code, saved.name); else joinScreen();
+  if (saved && saved.code && saved.name) start(saved.code, saved.name, saved.pin || ''); else joinScreen();
 }
 
 function joinScreen() {
   $('#app').innerHTML = `<h1>Squad</h1><p class="mu">Expenses, goals and study plans for your group.</p>
   <div class="card"><label>Group code<input id="jc" placeholder="e.g. goa-trip-7421" autocomplete="off"></label>
   <label>Your name<input id="jn" placeholder="e.g. Rahul" autocomplete="off"></label>
-  <p class="mu">New code creates a new group. Share the same code with friends so they join yours. Use a code that's hard to guess.</p>
+  <label>Group PIN<input id="jp" type="password" inputmode="numeric" placeholder="4+ digits" autocomplete="off"></label>
+  <p class="mu">New code creates a new group. Share the same code with friends so they join yours. Creating a new group? The PIN you enter becomes the group PIN. Joining? Enter the PIN your friend set.</p>
   <button class="b" data-a="join">Join group</button></div>`;
 }
 
-function start(code, name) {
+async function start(code, name, pin) {
   code = code.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-');
-  name = name.trim();
-  try { localStorage.setItem('squad', JSON.stringify({code, name})); } catch (e) {}
-  me = name;
+  name = name.trim(); pin = (pin || '').trim();
   G = db.collection('groups').doc(code);
+  try {
+    const snap = await G.get(), set = snap.exists ? snap.data().pin : '';
+    if (set && set !== pin) { try { localStorage.removeItem('squad'); } catch (e) {} alert('Wrong PIN for this group.'); return joinScreen(); }
+    if (!set && pin) await G.set({pin}, {merge: true});
+  } catch (e) { alert('Could not reach the database. Check your connection and the Firestore rules.'); return joinScreen(); }
+  try { localStorage.setItem('squad', JSON.stringify({code, name, pin})); } catch (e) {}
+  me = name;
   G.collection('members').doc(name.toLowerCase()).set({name});
   KEYS.forEach(k => G.collection(k).onSnapshot(sn => {
     S[k] = sn.docs.map(d => ({id: d.id, ...d.data()}));
@@ -104,7 +124,7 @@ function balances() {
   const n = {};
   names().forEach(x => n[x] = 0);
   S.expenses.forEach(e => {
-    if (e.type === 'settle') { n[e.from] = (n[e.from] || 0) + e.amount; n[e.to] = (n[e.to] || 0) - e.amount; }
+    if (e.type === 'settle') { if (e.status === 'pending') return; n[e.from] = (n[e.from] || 0) + e.amount; n[e.to] = (n[e.to] || 0) - e.amount; }
     else { const sh = e.amount / e.split.length; n[e.paidBy] = (n[e.paidBy] || 0) + e.amount; e.split.forEach(p => n[p] = (n[p] || 0) - sh); }
   });
   return n;
@@ -138,19 +158,23 @@ const total = name => S.goals.reduce((s, g) => s + Object.values(g.days || {}).f
 
 /* ---------- views ---------- */
 function shell() {
-  const chips = names().map(n => `<label><input type="checkbox" class="sp" value="${esc(n)}" checked>${esc(n)}</label>`).join('');
+  const ex = S.expenses.find(e => e.id === editId) || {};
+  const chips = names().map(n => `<label><input type="checkbox" class="sp" value="${esc(n)}" ${!ex.split || ex.split.includes(n) ? 'checked' : ''}>${esc(n)}</label>`).join('');
+  const popts = names().map(n => `<option ${n === (ex.paidBy || me) ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  const cats = CATS.map(c => `<option ${c === (ex.cat || 'Food') ? 'selected' : ''}>${c}</option>`).join('');
   const opts = names().map(n => `<option ${n === me ? 'selected' : ''}>${esc(n)}</option>`).join('');
   const forms = {
-    exp: `<div class="card"><input id="ed" placeholder="What was it for? (dinner, cab...)"><input id="ea" type="number" inputmode="decimal" placeholder="Amount in ₹">
-      <label class="mu">Paid by<select id="ep">${opts}</select></label><div class="mu">Split between</div><div class="chips">${chips}</div>
-      <button class="b" data-a="addExp">Add expense</button></div>`,
+    exp: `<div class="card"><input id="ed" placeholder="What was it for? (dinner, cab...)" value="${esc(ex.desc || '')}"><input id="ea" type="number" inputmode="decimal" placeholder="Amount in ₹" value="${ex.amount || ''}">
+      <div class="row"><label class="mu" style="flex:1">Paid by<select id="ep">${popts}</select></label><label class="mu" style="flex:1">Category<select id="ec">${cats}</select></label></div>
+      <div class="mu">Split between</div><div class="chips">${chips}</div>
+      <button class="b" data-a="addExp">${editId ? 'Save changes' : 'Add expense'}</button> ${editId ? '<button class="g" data-a="cancelEdit">Cancel</button>' : ''}</div>`,
     goal: `<div class="card"><div class="row"><input id="gt" placeholder="New goal (gym, study 2 hrs...)"><button class="b" data-a="addGoal">Add</button></div></div>`,
     study: `<div class="card"><div class="mu">Add a deadline</div><input id="dt" placeholder="Title (DBMS exam, assignment 3...)"><input id="dd" type="date">
       <button class="b" data-a="addDl">Add deadline</button></div>
       <div class="card"><div class="mu">Add a to-do</div><input id="tt" placeholder="Task"><select id="tw"><option value="">Anyone</option>${opts}</select>
       <button class="b" data-a="addTodo">Add to-do</button></div>`
   };
-  $('#app').innerHTML = `<div class="top"><div><h1>Squad</h1><div class="mu">${esc(G.id)} · you are ${esc(me)} · ${S.members.length} member${S.members.length === 1 ? '' : 's'}</div></div>
+  $('#app').innerHTML = `<div class="top hd"><div><h1>Squad</h1><div class="mu">${esc(G.id)} · you are ${esc(me)} · ${S.members.length} member${S.members.length === 1 ? '' : 's'}</div></div>
     <button class="g" data-a="leave">Leave</button></div>
     <div class="tabs"><button data-a="tab" data-t="exp" class="${tab === 'exp' ? 'on' : ''}">Expenses</button>
     <button data-a="tab" data-t="goal" class="${tab === 'goal' ? 'on' : ''}">Goals</button>
@@ -167,16 +191,33 @@ function fill() {
   else el.innerHTML = studyView();
 }
 
+function canDel(e) { return debts().length === 0 || (e.type === 'settle' ? e.to === me : e.paidBy === me); }
+const xbtn = e => canDel(e) ? `<button class="x" data-a="del" data-c="expenses" data-id="${e.id}" aria-label="Delete">×</button>` : '';
+
 function expView() {
-  const ds = debts();
-  const owes = ds.length ? ds.map(d => `<div class="card row"><span><b>${esc(d.from)}</b> pays <b>${esc(d.to)}</b> <span class="neg">${money(d.amt)}</span></span>
-    <button class="g" data-a="settle" data-from="${esc(d.from)}" data-to="${esc(d.to)}" data-amt="${d.amt}">Settle</button></div>`).join('')
-    : '<div class="card mu">Everyone is settled up.</div>';
-  const hist = S.expenses.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0)).map(e => e.type === 'settle'
-    ? `<div class="card row"><span class="mu">${esc(e.from)} paid ${esc(e.to)} ${money(e.amount)}</span><button class="x" data-a="del" data-c="expenses" data-id="${e.id}" aria-label="Delete">×</button></div>`
-    : `<div class="card row"><span><b>${esc(e.desc)}</b> ${money(e.amount)}<br><span class="mu">${esc(e.paidBy)} paid · split ${e.split.length} way${e.split.length === 1 ? '' : 's'}</span></span>
-      <button class="x" data-a="del" data-c="expenses" data-id="${e.id}" aria-label="Delete">×</button></div>`).join('');
-  return `<h2>Who owes who</h2>${owes}<h2>History</h2>${hist || '<div class="mu">No expenses yet.</div>'}`;
+  const ds = debts(), my = balances()[me] || 0;
+  const mine = my > 0.01 ? `You are owed <span class="pos">${money(my)}</span>` : my < -0.01 ? `You owe <span class="neg">${money(-my)}</span>` : 'You are all settled up';
+  const pend = S.expenses.filter(e => e.type === 'settle' && e.status === 'pending');
+  const pendHtml = pend.map(e => e.to === me
+    ? `<div class="card row"><span><b>${esc(e.from)}</b> says they paid you ${money(e.amount)}</span><span><button class="b" data-a="confirm" data-id="${e.id}">Confirm</button> <button class="g" data-a="del" data-c="expenses" data-id="${e.id}">Reject</button></span></div>`
+    : `<div class="card row"><span class="mu">${esc(e.from)} paid ${esc(e.to)} ${money(e.amount)}. Waiting for ${esc(e.to)} to confirm.</span>${e.from === me ? `<button class="g" data-a="del" data-c="expenses" data-id="${e.id}">Cancel</button>` : ''}</div>`).join('');
+  const owes = ds.length ? ds.map(d => {
+    const wait = pend.some(p => p.from === d.from && p.to === d.to);
+    const at = `data-from="${esc(d.from)}" data-to="${esc(d.to)}" data-amt="${d.amt}"`;
+    const btn = wait ? '' : d.from === me ? `<button class="g" data-a="paid" ${at}>I paid</button>` : d.to === me ? `<button class="g" data-a="settle" ${at}>Mark received</button>` : '';
+    return `<div class="card row"><span><b>${esc(d.from)}</b> pays <b>${esc(d.to)}</b> <span class="neg">${money(d.amt)}</span></span>${btn}</div>`;
+  }).join('') : '<div class="card mu">Everyone is settled up.</div>';
+  const real = S.expenses.filter(e => e.type !== 'settle'), tot = real.reduce((s, e) => s + e.amount, 0), by = {};
+  real.forEach(e => by[e.cat || 'Other'] = (by[e.cat || 'Other'] || 0) + e.amount);
+  const tots = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="mu row"><span>${esc(c)}</span><span>${money(v)}</span></div><div class="bar" style="width:${Math.max(3, Math.round(v / tot * 100))}%"></div>`).join('');
+  const hist = S.expenses.filter(e => e.status !== 'pending').sort((a, b) => (b.ts || 0) - (a.ts || 0)).map(e => e.type === 'settle'
+    ? `<div class="card row"><span class="mu">✓ ${esc(e.from)} paid ${esc(e.to)} ${money(e.amount)}</span>${xbtn(e)}</div>`
+    : `<div class="card row"><span><b>${esc(e.desc)}</b> ${money(e.amount)} <span class="tag">${esc(e.cat || 'Other')}</span><br><span class="mu">${esc(e.paidBy)} paid · split ${e.split.length} way${e.split.length === 1 ? '' : 's'}</span></span><span>${e.paidBy === me ? `<button class="g" data-a="editExp" data-id="${e.id}">Edit</button>` : ''}${xbtn(e)}</span></div>`).join('');
+  return `<div class="card"><div class="sum">${mine}</div></div>
+  ${pendHtml ? `<h2>To confirm</h2>${pendHtml}` : ''}
+  <h2>Who owes who</h2>${owes}<button class="g" data-a="share">Copy summary for WhatsApp</button>
+  <h2>Spending: ${money(tot)}</h2>${tots ? `<div class="card">${tots}</div>` : '<div class="mu">Nothing yet.</div>'}
+  <h2>History</h2>${hist || '<div class="mu">No expenses yet.</div>'}`;
 }
 
 function goalView() {
@@ -210,20 +251,35 @@ function studyView() {
   return `<h2>Deadlines</h2>${dl || '<div class="mu">No deadlines yet.</div>'}<h2>Group to-do</h2>${td || '<div class="mu">Nothing to do yet.</div>'}`;
 }
 
+function toast(msg, undo) {
+  const t = $('#toast'); t.innerHTML = esc(msg) + (undo ? ' <button data-a="undo">Undo</button>' : '');
+  t.style.display = 'flex'; clearTimeout(toastT); toastT = setTimeout(() => t.style.display = 'none', 8000);
+}
+
 /* ---------- actions ---------- */
 const val = id => ($('#' + id).value || '').trim();
 const acts = {
-  join() { const c = val('jc'), n = val('jn'); if (!c || !n) return alert('Enter a group code and your name.'); start(c, n); },
+  join() { const c = val('jc'), n = val('jn'), p = val('jp'); if (!c || !n || p.length < 4) return alert('Enter a group code, your name and a PIN (4+ digits).'); start(c, n, p); },
   leave() { try { localStorage.removeItem('squad'); } catch (e) {} location.reload(); },
   tab(d) { tab = d.t; shell(); },
   addExp() {
     const desc = val('ed'), amount = parseFloat(val('ea')), paidBy = val('ep');
     const split = [...document.querySelectorAll('.sp:checked')].map(x => x.value);
     if (!desc || !(amount > 0) || !split.length) return alert('Add a description, an amount and at least one person to split with.');
-    G.collection('expenses').add({desc, amount, paidBy, split, ts: Date.now()});
-    $('#ed').value = ''; $('#ea').value = '';
+    const cat = val('ec');
+    if (editId) { G.collection('expenses').doc(editId).update({desc, amount, paidBy, split, cat}); editId = null; shell(); }
+    else { G.collection('expenses').add({desc, amount, paidBy, split, cat, ts: Date.now()}); $('#ed').value = ''; $('#ea').value = ''; }
   },
+  editExp(d) { editId = d.id; shell(); window.scrollTo(0, 0); },
+  cancelEdit() { editId = null; shell(); },
   settle(d) { G.collection('expenses').add({type: 'settle', from: d.from, to: d.to, amount: parseFloat(d.amt), ts: Date.now()}); },
+  paid(d) { G.collection('expenses').add({type: 'settle', status: 'pending', from: d.from, to: d.to, amount: parseFloat(d.amt), ts: Date.now()}); },
+  confirm(d) { G.collection('expenses').doc(d.id).update({status: 'confirmed'}); },
+  share() {
+    const ds = debts();
+    const t = 'Squad ' + G.id + '\n' + (ds.length ? ds.map(d => d.from + ' owes ' + d.to + ' ' + money(d.amt)).join('\n') : 'Everyone is settled up!');
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Summary copied')).catch(() => prompt('Copy this:', t));
+  },
   addGoal() { const t = val('gt'); if (t) { G.collection('goals').add({title: t, days: {}}); $('#gt').value = ''; } },
   check(d) {
     const f = firebase.firestore.FieldValue;
@@ -232,7 +288,14 @@ const acts = {
   addDl() { const t = val('dt'), d = val('dd'); if (!t || !d) return alert('Add a title and a date.'); G.collection('deadlines').add({title: t, date: d}); $('#dt').value = ''; },
   addTodo() { const t = val('tt'); if (t) { G.collection('todos').add({text: t, who: val('tw'), done: false, ts: Date.now()}); $('#tt').value = ''; } },
   todo(d) { const t = S.todos.find(x => x.id === d.id); if (t) G.collection('todos').doc(d.id).update({done: !t.done}); },
-  del(d) { if (confirm('Delete this?')) G.collection(d.c).doc(d.id).delete(); }
+  del(d) {
+    if (d.c === 'expenses') {
+      const e = S.expenses.find(x => x.id === d.id); if (!e) return;
+      const {id, ...data} = e; lastDel = {id, data};
+      G.collection('expenses').doc(id).delete(); toast('Deleted', true);
+    } else if (confirm('Delete this?')) G.collection(d.c).doc(d.id).delete();
+  },
+  undo() { if (lastDel) { G.collection('expenses').doc(lastDel.id).set(lastDel.data); lastDel = null; $('#toast').style.display = 'none'; } }
 };
 
 document.addEventListener('click', e => {
