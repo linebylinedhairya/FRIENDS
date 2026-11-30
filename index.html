@@ -7,6 +7,9 @@
 <meta name="theme-color" content="#1f7a5a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icon.svg">
 <style>
 :root{--bg:#f6f7f4;--card:#fff;--tx:#1d2420;--mu:#68726b;--ac:#1f7a5a;--ac2:#e8f3ee;--bd:#dfe3dd;--bad:#b3402f;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--bg:#141815;--card:#1d231f;--tx:#e9eee9;--mu:#98a39b;--ac:#4bc093;--ac2:#22332b;--bd:#2c352f;--bad:#e5806f;color-scheme:dark}}
@@ -42,10 +45,12 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .bar{height:6px;border-radius:4px;background:var(--ac);margin:2px 0 8px}
 .two{display:flex;gap:10px;flex-wrap:wrap}.two>.card{flex:1 1 280px}
 .kp{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}.kp button{padding:12px 0;font-size:16px}
+:root[data-theme=light]{--bg:#f6f7f4;--card:#fff;--tx:#1d2420;--mu:#68726b;--ac:#1f7a5a;--ac2:#e8f3ee;--bd:#dfe3dd;--bad:#b3402f;color-scheme:light}
+:root[data-theme=dark]{--bg:#141815;--card:#1d231f;--tx:#e9eee9;--mu:#98a39b;--ac:#4bc093;--ac2:#22332b;--bd:#2c352f;--bad:#e5806f;color-scheme:dark}
+summary{cursor:pointer;padding:6px 0}details>.card{margin-top:6px}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:10px 16px;border-radius:10px;display:none;gap:14px;align-items:center;z-index:9}
 #toast button{background:transparent;border:0;color:var(--ac);font:inherit;font-weight:700;cursor:pointer}
 </style>
-<link rel="manifest" href="./manifest.webmanifest">
 </head>
 <body>
 <div class="wrap" id="app"></div>
@@ -69,11 +74,13 @@ const money = n => '₹' + (Math.round(n * 100) / 100).toLocaleString('en-IN');
 const pad = n => String(n).padStart(2, '0');
 const dstr = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 const dkey = d => 'd' + dstr(d).replace(/-/g, '');
-const KEYS = ['members', 'expenses', 'goals', 'deadlines', 'todos', 'log', 'sessions', 'notes', 'recur'];
+const KEYS = ['members', 'expenses', 'goals', 'deadlines', 'todos', 'log', 'sessions', 'notes', 'recur', 'tpl', 'free', 'polls', 'bdays', 'board', 'tt', 'trips', 'wgoals'];
 
+const DN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const GH = {board: 'Note for the group', poll: 'Question | option 1, option 2, option 3', bday: 'Name | 2000-08-15', class: 'Mon | 10:00 | Subject'};
 const CATS = ['Food', 'Travel', 'Rent', 'Fun', 'Shopping', 'Other'];
-let db, G, me, tab = 'exp', memberCount = -1, editId = null, lastDel = null, toastT, q = '', owner = '', sf = '', calc = '';
-const S = {members: [], expenses: [], goals: [], deadlines: [], todos: [], log: [], sessions: [], notes: [], recur: []};
+let db, G, me, tab = 'exp', memberCount = -1, editId = null, lastDel = null, toastT, q = '', owner = '', sf = '', calc = '', mf = '', perOpen = false, trip = {id: 'trip_legacy', name: 'Current trip'};
+const S = {members: [], expenses: [], goals: [], deadlines: [], todos: [], log: [], sessions: [], notes: [], recur: [], tpl: [], free: [], polls: [], bdays: [], board: [], tt: [], trips: [], wgoals: []};
 
 /* ---------- start ---------- */
 function ready() { return !firebaseConfig.apiKey.startsWith('PASTE'); }
@@ -85,7 +92,8 @@ function boot() {
     return;
   }
   firebase.initializeApp(firebaseConfig);
-  db = firebase.firestore(); db.enablePersistence({synchronizeTabs:true}).catch(() => {});
+  db = firebase.firestore();
+  try { db.enablePersistence({synchronizeTabs: true}).catch(() => {}); } catch (e) {}
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('squad')); } catch (e) {}
   if (saved && saved.code && saved.name) start(saved.code, saved.name, saved.pin || ''); else joinScreen();
@@ -122,9 +130,18 @@ async function start(code, name, pin) {
   } catch (e) { alert('Could not reach the database. Check your connection and the Firestore rules.'); return joinScreen(); }
   saveSess(code, name, pin);
   me = name;
-  G.collection('members').doc(name.toLowerCase()).set({name});
+  G.collection('members').doc(name.toLowerCase()).set({name}, {merge: true});
+  const seen = {};
+  G.onSnapshot(s => {
+    if (!s.exists) return;
+    const d = s.data(), id = d.activeTripId || 'trip_legacy', own = d.owner || owner, chg = id !== trip.id || own !== owner;
+    trip = {id, name: d.activeTripName || 'Current trip'}; owner = own;
+    if (chg) shell(); else fill();
+  }, () => {});
   KEYS.forEach(k => G.collection(k).onSnapshot(sn => {
     S[k] = sn.docs.map(d => ({id: d.id, ...d.data()}));
+    if (k === 'expenses' && seen[k]) alertNew(sn);
+    seen[k] = true;
     if (k === 'members') S.members.sort((a, b) => a.name.localeCompare(b.name));
     if (k === 'members' && S.members.length !== memberCount) { memberCount = S.members.length; shell(); } else fill();
     runRecur();
@@ -134,11 +151,13 @@ async function start(code, name, pin) {
 
 /* ---------- helpers ---------- */
 const names = () => S.members.map(m => m.name);
+const tripExp = () => S.expenses.filter(e => (e.tripId || 'trip_legacy') === trip.id);
+const ppl = g => (g.who && g.who.length ? g.who.filter(n => names().includes(n)) : names());
 
 function balances() {
   const n = {};
   names().forEach(x => n[x] = 0);
-  S.expenses.forEach(e => {
+  tripExp().forEach(e => {
     if (e.type === 'settle') { if (e.status === 'pending') return; n[e.from] = (n[e.from] || 0) + e.amount; n[e.to] = (n[e.to] || 0) - e.amount; }
     else { n[e.paidBy] = (n[e.paidBy] || 0) + e.amount; e.split.forEach(p => n[p] = (n[p] || 0) - shr(e, p)); }
   });
@@ -186,6 +205,7 @@ function shell() {
   let tmr = null;
   try { tmr = JSON.parse(localStorage.getItem('squad_timer_' + G.id)); } catch (e) {}
   const subs = [...new Set([...S.deadlines, ...S.todos, ...S.notes, ...S.sessions].map(x => x.subj).filter(Boolean))].map(x => `<option ${x === sf ? 'selected' : ''}>${esc(x)}</option>`).join('');
+  const pm = pomoGet();
   let L = [];
   try { L = JSON.parse(localStorage.getItem('squad_list') || '[]'); } catch (e) {}
   const gopts = L.map(x => `<option value="${esc(x.code)}" ${x.code === G.id ? 'selected' : ''}>${esc(x.code)}</option>`).join('') + '<option value="__new">+ Join another group</option>';
@@ -197,21 +217,30 @@ function shell() {
       <div id="shw" style="display:${ex.shares ? 'block' : 'none'}">${names().map(n => `<label class="mu">${esc(n)}<input class="shv" data-n="${esc(n)}" type="number" inputmode="decimal" value="${ex.shares ? ex.shares[n] || '' : ''}"></label>`).join('')}<div class="mu">Fill in everyone but one and the last share fills in by itself.</div></div>
       <label class="mu">Receipt photo (optional)<input id="rc" type="file" accept="image/*"></label>
       ${editId ? '' : '<label class="mu" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="rp" style="width:auto;margin:0"> Repeat every month on day <input id="rd" type="number" min="1" max="28" value="1" style="width:70px;margin:0"></label>'}
-      <button class="b" data-a="addExp">${editId ? 'Save changes' : 'Add expense'}</button> ${editId ? '<button class="g" data-a="cancelEdit">Cancel</button>' : ''}</div>${calcHtml}</div>`,
-    goal: `<div class="card"><div class="row"><input id="gt" placeholder="New goal (gym, study 2 hrs...)"><button class="b" data-a="addGoal">Add</button></div></div>`,
+      <button class="b" data-a="addExp">${editId ? 'Save changes' : 'Add expense'}</button> ${editId ? '<button class="g" data-a="cancelEdit">Cancel</button>' : ''} ${editId ? '' : '<button class="g" data-a="saveTpl">Save as template</button>'}</div>${calcHtml}</div>`,
+    goal: `<div class="card"><input id="gt" placeholder="New goal (gym, study 2 hrs...)">
+      <div class="row"><select id="gty" aria-label="How often"><option value="d">Every day</option><option value="w">Times per week</option></select><input id="gtn" type="number" min="1" max="7" value="4" aria-label="Times per week" style="display:none"></div>
+      <div class="mu">Who is in</div><div class="chips">${names().map(n => `<label><input type="checkbox" class="gw" value="${esc(n)}" checked>${esc(n)}</label>`).join('')}</div>
+      <button class="b" data-a="addGoal">Add goal</button></div>`,
     study: `<div class="card"><div class="row"><b>Study timer</b><span id="tm" class="sum"></span></div>
       <input id="ts" placeholder="Subject (optional)" value="${esc(tmr ? tmr.subj || '' : '')}"><button class="b" data-a="${tmr ? 'tStop' : 'tStart'}">${tmr ? 'Stop and save' : 'Start timer'}</button></div>
+      <div class="card"><div class="row"><b id="pmL">${pm ? (pm.mode === 'work' ? 'Focus' : 'Break') : 'Pomodoro'}</b><span id="pmC" class="sum"></span></div>
+      <div class="row"><label class="mu" style="flex:1">Focus minutes<input id="pw" type="number" min="1" max="180" value="${pm ? pm.work : 25}"></label><label class="mu" style="flex:1">Break minutes<input id="pr" type="number" min="1" max="60" value="${pm ? pm.rest : 5}"></label></div>
+      <button class="b" data-a="pomo">${pm ? 'Stop' : 'Start focus session'}</button><div class="mu">Each finished focus block is added to your study hours.</div></div>
       <div class="card"><div class="mu">Log time you forgot to time</div><div class="row"><input id="lm" type="number" inputmode="numeric" placeholder="Minutes"><input id="ls" placeholder="Subject"></div><button class="g" data-a="logT">Log time</button></div>
       <div class="card"><div class="mu">Add a deadline</div><input id="dt" placeholder="Title (DBMS exam, assignment 3...)"><div class="row"><input id="dd" type="date"><input id="dsb" placeholder="Subject"></div><button class="b" data-a="addDl">Add deadline</button></div>
       <div class="card"><div class="mu">Add a to-do</div><input id="tt" placeholder="Task"><div class="row"><input id="tdd" type="date" aria-label="Due date"><input id="tsb" placeholder="Subject"></div><select id="tw"><option value="">Anyone</option>${opts}</select><button class="b" data-a="addTodo">Add to-do</button></div>
       <div class="card"><div class="mu">Add a note or link</div><input id="ns" placeholder="Subject"><input id="nt" placeholder="Note or https:// link"><button class="b" data-a="addNote">Add note</button></div>
-      <select id="sf" aria-label="Filter by subject"><option value="">All subjects</option>${subs}</select>`
+      <select id="sf" aria-label="Filter by subject"><option value="">All subjects</option>${subs}</select>`,
+    grp: `<div class="card"><label class="mu">Add<select id="gk"><option value="board">Pinned note</option><option value="poll">Poll</option><option value="bday">Birthday</option><option value="class">Class</option></select></label>
+      <input id="gx" placeholder="${GH.board}"><button class="b" data-a="addG">Add</button></div>`
   };
   $('#app').innerHTML = `<div class="top hd"><div><h1>Squad</h1><div class="mu">${esc(G.id)} · you are ${esc(me)} · ${S.members.length} member${S.members.length === 1 ? '' : 's'}</div></div>
-    <div class="row" style="gap:6px"><select id="gs" aria-label="Switch group" style="width:auto;max-width:130px">${gopts}</select><button class="g" data-a="leave">Leave</button></div></div>
+    <div class="row" style="gap:6px"><select id="gs" aria-label="Switch group" style="width:auto;max-width:130px">${gopts}</select><button class="g" data-a="theme" aria-label="Switch light or dark">◐</button><button class="g" data-a="leave">Leave</button></div></div>
     <div class="tabs"><button data-a="tab" data-t="exp" class="${tab === 'exp' ? 'on' : ''}">Expenses</button>
     <button data-a="tab" data-t="goal" class="${tab === 'goal' ? 'on' : ''}">Goals</button>
-    <button data-a="tab" data-t="study" class="${tab === 'study' ? 'on' : ''}">Study</button></div>
+    <button data-a="tab" data-t="study" class="${tab === 'study' ? 'on' : ''}">Study</button>
+    <button data-a="tab" data-t="grp" class="${tab === 'grp' ? 'on' : ''}">Group</button></div>
     ${forms[tab]}${tab === 'exp' ? `<input id="q" placeholder="Search history (name, category, month)" value="${esc(q)}">` : ''}<div id="list"></div>`;
   fill();
 }
@@ -223,6 +252,7 @@ function fill() {
   if (f && f.tagName === 'INPUT' && el.contains(f)) return;
   if (tab === 'exp') el.innerHTML = expView();
   else if (tab === 'goal') el.innerHTML = goalView();
+  else if (tab === 'grp') el.innerHTML = groupView();
   else el.innerHTML = studyView();
 }
 
@@ -232,34 +262,64 @@ const xbtn = e => canDel(e) ? `<button class="x" data-a="del" data-c="expenses" 
 function expView() {
   const ds = debts(), my = balances()[me] || 0;
   const mine = my > 0.01 ? `You are owed <span class="pos">${money(my)}</span>` : my < -0.01 ? `You owe <span class="neg">${money(-my)}</span>` : 'You are all settled up';
-  const pend = S.expenses.filter(e => e.type === 'settle' && e.status === 'pending');
+  const EX = tripExp(), pend = EX.filter(e => e.type === 'settle' && e.status === 'pending');
   const pendHtml = pend.map(e => e.to === me
-    ? `<div class="card row"><span><b>${esc(e.from)}</b> says they paid you ${money(e.amount)}</span><span><button class="b" data-a="confirm" data-id="${e.id}">Confirm</button> <button class="g" data-a="del" data-c="expenses" data-id="${e.id}">Reject</button></span></div>`
+    ? `<div class="card row"><span><b>${esc(e.from)}</b> says they paid you ${money(e.amount)}${linkNote(e)}</span><span><button class="b" data-a="confirm" data-id="${e.id}">Confirm</button> <button class="g" data-a="del" data-c="expenses" data-id="${e.id}">Reject</button></span></div>`
     : `<div class="card row"><span class="mu">${esc(e.from)} paid ${esc(e.to)} ${money(e.amount)}. Waiting for ${esc(e.to)} to confirm.</span>${e.from === me ? `<button class="g" data-a="del" data-c="expenses" data-id="${e.id}">Cancel</button>` : ''}</div>`).join('');
   const owes = ds.length ? ds.map((d, i) => {
     const wait = pend.some(p => p.from === d.from && p.to === d.to);
-    const paidSoFar = S.expenses.filter(e => e.type === 'settle' && e.status !== 'pending' && e.from === d.from && e.to === d.to).reduce((s, e) => s + e.amount, 0);
+    const paidSoFar = EX.filter(e => e.type === 'settle' && e.status !== 'pending' && e.from === d.from && e.to === d.to).reduce((s, e) => s + e.amount, 0);
     const left = Math.round(d.amt * 100) / 100;
     const at = `data-i="${i}" data-from="${esc(d.from)}" data-to="${esc(d.to)}" data-amt="${left}"`;
     const mineRow = d.from === me || d.to === me;
     const form = wait ? '<div class="mu">Payment waiting for confirmation.</div>' : mineRow
-      ? `<div class="row" style="margin-top:6px"><input id="pa${i}" type="number" inputmode="decimal" value="${left}" aria-label="Amount paid" style="flex:1"><button class="g" data-a="${d.from === me ? 'paid' : 'settle'}" ${at}>${d.from === me ? 'I paid this' : 'Got this'}</button>${d.to === me ? `<button class="g" data-a="nudge" ${at}>Nudge</button>` : ''}</div>` : '';
+      ? `<div class="row" style="margin-top:6px"><input id="pa${i}" type="number" inputmode="decimal" value="${left}" aria-label="Amount paid" style="flex:1"><button class="g" data-a="${d.from === me ? 'paid' : 'settle'}" ${at}>${d.from === me ? 'I paid this' : 'Got this'}</button>${d.from === me && upiOf(d.to) ? ` <button class="g" data-a="payUpi" ${at}>Pay with UPI</button>` : ''}${d.to === me ? `<button class="g" data-a="nudge" ${at}>Nudge</button>` : ''}</div>` : '';
     const prog = paidSoFar > 0 ? `<div class="mu">Paid ${money(paidSoFar)} of ${money(left + paidSoFar)} · ${money(left)} left</div>` : '';
     return `<div class="card"><div><b>${esc(d.from)}</b> pays <b>${esc(d.to)}</b> <span class="neg">${money(left)}</span></div>${prog}${form}</div>`;
   }).join('') : '<div class="card mu">Everyone is settled up.</div>';
-  const real = S.expenses.filter(e => e.type !== 'settle'), tot = real.reduce((s, e) => s + e.amount, 0), by = {};
-  real.forEach(e => by[e.cat || 'Other'] = (by[e.cat || 'Other'] || 0) + e.amount);
+  const real = EX.filter(e => e.type !== 'settle'), mk = e => new Date(e.ts || 0).toISOString().slice(0, 7), months = [...new Set(real.map(mk))].sort().reverse(), inM = real.filter(e => !mf || mk(e) === mf), tot = inM.reduce((s, e) => s + e.amount, 0), by = {}, byP = {};
+  inM.forEach(e => { by[e.cat || 'Other'] = (by[e.cat || 'Other'] || 0) + e.amount; byP[e.paidBy] = (byP[e.paidBy] || 0) + e.amount; });
+  const bars = o => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="mu row"><span>${esc(c)}</span><span>${money(v)}</span></div><div class="bar" style="width:${Math.max(3, Math.round(v / tot * 100))}%"></div>`).join('');
   const tots = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="mu row"><span>${esc(c)}</span><span>${money(v)}</span></div><div class="bar" style="width:${Math.max(3, Math.round(v / tot * 100))}%"></div>`).join('');
-  const hist = S.expenses.filter(e => e.status !== 'pending' && hit(e)).sort((a, b) => (b.ts || 0) - (a.ts || 0)).map(e => e.type === 'settle'
+  const hist = EX.filter(e => e.status !== 'pending' && hit(e)).sort((a, b) => (b.ts || 0) - (a.ts || 0)).map(e => e.type === 'settle'
     ? `<div class="card row"><span class="mu">✓ ${esc(e.from)} paid ${esc(e.to)} ${money(e.amount)}</span>${xbtn(e)}</div>`
     : `<div class="card row"><span><b>${esc(e.desc)}</b> ${money(e.amount)} <span class="tag">${esc(e.cat || 'Other')}</span><br><span class="mu">${esc(e.paidBy)} paid · split ${e.split.length} way${e.split.length === 1 ? '' : 's'} · ${e.shares ? 'custom split' : money(e.amount / e.split.length) + ' each'}</span></span><span>${e.paidBy === me ? `<button class="g" data-a="editExp" data-id="${e.id}">Edit</button>` : ''}${e.img ? `<button class="g" data-a="showImg" data-id="${e.id}">Receipt</button>` : ''}${xbtn(e)}</span></div>`).join('');
+  const quick = S.tpl.length ? '<div class="mu" style="margin-top:10px">Quick add (you paid, split as saved)</div><div class="chips">' + S.tpl.map(t => `<span><button class="g" data-a="useTpl" data-id="${t.id}">${esc(t.desc)} ${money(t.amount)}</button>${can(t) ? `<button class="x" data-a="del" data-c="tpl" data-id="${t.id}" aria-label="Remove template">×</button>` : ''}</span>`).join('') + '</div>' : '';
   const act = S.log.slice().sort((a, b) => b.ts - a.ts).slice(0, 15).map(l => `<div class="mu">${esc(new Date(l.ts).toLocaleString('en-IN', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}))} · ${esc(l.txt)}</div>`).join('') || '<div class="mu">Nothing yet.</div>';
-  const adm = owner === me ? `<h2>Group admin</h2><div class="card">${S.members.map(m => `<div class="row"><span>${esc(m.name)}</span>${m.name !== me ? `<button class="g" data-a="rmMember" data-n="${esc(m.name)}">Remove</button>` : ''}</div>`).join('')}<button class="g" data-a="newPin" style="margin-top:8px">Change group PIN</button></div>` : '';
-  return `<div class="card"><div class="sum">${mine}</div><div class="mu">You paid ${money(real.filter(e => e.paidBy === me).reduce((s, e) => s + e.amount, 0))} in total · your share ${money(real.filter(e => e.split.includes(me)).reduce((s, e) => s + shr(e, me), 0))}</div></div>
+  const past = S.trips.length ? '<h2>Past trips</h2>' + S.trips.slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).map(t => `<div class="card"><b>${esc(t.name)}</b><div class="mu">${t.count || 0} expenses · ${money(t.total || 0)} · closed ${esc(new Date(t.closedAt || 0).toLocaleDateString('en-IN'))}</div>${(t.left || []).length ? `<div class="mu">Left unsettled: ${t.left.map(x => esc(x.from) + ' → ' + esc(x.to) + ' ' + money(x.amt)).join(', ')}</div>` : ''}</div>`).join('') : '';
+  const adm = owner === me ? `<h2>Group admin</h2><div class="card">${S.members.map(m => `<div class="row"><span>${esc(m.name)}</span>${m.name !== me ? `<button class="g" data-a="rmMember" data-n="${esc(m.name)}">Remove</button>` : ''}</div>`).join('')}<button class="g" data-a="newPin" style="margin-top:8px">Change group PIN</button><div class="mu" style="margin-top:10px">Current trip: ${esc(trip.name)}</div><input id="tn" placeholder="Name for the next trip"><button class="g" data-a="archiveTrip">Close trip and start a new one</button></div>` : '';
+  return `<div class="card"><div class="sum">${mine}</div><div class="mu">Trip: ${esc(trip.name)}</div><div class="mu">You paid ${money(real.filter(e => e.paidBy === me).reduce((s, e) => s + e.amount, 0))} in total · your share ${money(real.filter(e => e.split.includes(me)).reduce((s, e) => s + shr(e, me), 0))}</div><button class="g" style="margin-top:6px" data-a="setUpi">${upiOf(me) ? 'UPI ID: ' + esc(upiOf(me)) + ' (change)' : 'Add my UPI ID'}</button></div>
+  ${quick}
   ${pendHtml ? `<h2>To confirm</h2>${pendHtml}` : ''}
-  <h2>Who owes who</h2>${owes}<button class="g" data-a="share">Copy summary for WhatsApp</button> <button class="g" data-a="exportCsv">Export CSV</button>
-  <h2>Spending: ${money(tot)}</h2>${tots ? `<div class="card">${tots}</div>` : '<div class="mu">Nothing yet.</div>'}
-  <h2>History</h2>${hist || '<div class="mu">No expenses yet.</div>'}${S.recur.length ? '<h2>Repeats monthly</h2>' + S.recur.map(r => `<div class="card row"><span>${esc(r.desc)} ${money(r.amount)} <span class="mu">on day ${r.day}, ${esc(r.paidBy)} paid</span></span>${r.by === me || owner === me ? `<button class="x" data-a="del" data-c="recur" data-id="${r.id}" aria-label="Stop repeating">×</button>` : ''}</div>`).join('') : ''}${adm}<h2>Activity</h2>${act}`;
+  <h2>Who owes who</h2>${owes}<button class="g" data-a="share">Copy summary for WhatsApp</button> <button class="g" data-a="exportCsv">Export CSV</button>${perExpHtml()}
+  <h2>Spending: ${money(tot)}</h2><select id="mf" aria-label="Month"><option value="">All time</option>${months.map(m => `<option ${m === mf ? 'selected' : ''}>${m}</option>`).join('')}</select>${tot ? `<div class="card"><div class="mu">By category</div>${bars(by)}<div class="mu" style="margin-top:8px">By who paid</div>${bars(byP)}</div>` : '<div class="mu">Nothing yet.</div>'}
+  <h2>History</h2>${hist || '<div class="mu">No expenses yet.</div>'}${S.recur.length ? '<h2>Repeats monthly</h2>' + S.recur.map(r => `<div class="card row"><span>${esc(r.desc)} ${money(r.amount)} <span class="mu">on day ${r.day}, ${esc(r.paidBy)} paid</span></span>${r.by === me || owner === me ? `<button class="x" data-a="del" data-c="recur" data-id="${r.id}" aria-label="Stop repeating">×</button>` : ''}</div>`).join('') : ''}${adm}${past}<h2>Activity</h2>${act}`;
+}
+
+function groupView() {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = [...Array(14)].map((_, i) => { const d = new Date(today); d.setDate(d.getDate() + i); return d; });
+  const freeOf = k => S.free.filter(f => (f.days || []).includes(k)).map(f => f.name);
+  const counts = days.map(d => freeOf(dstr(d)).length), best = Math.max(0, ...counts);
+  const hang = days.map((d, i) => {
+    const k = dstr(d), who = freeOf(k), on = who.includes(me);
+    return `<div class="card row"><span><b>${d.toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'})}</b> ${best > 0 && counts[i] === best ? '<span class="tag">best day</span>' : ''}<br><span class="mu">${who.length}/${names().length} free${who.length ? ': ' + who.map(esc).join(', ') : ''}</span></span><button class="${on ? 'b' : 'g'}" data-a="free" data-d="${k}" data-on="${on ? 1 : 0}">${on ? 'Free ✓' : "I'm free"}</button></div>`;
+  }).join('');
+  const x = (c, id, o) => can(o) ? `<button class="x" data-a="del" data-c="${c}" data-id="${id}" aria-label="Delete">×</button>` : '';
+  const polls = S.polls.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0)).map(p => {
+    const v = p.votes || {}, tot = Object.keys(v).length;
+    return `<div class="card"><div class="row"><b>${esc(p.q)}</b>${x('polls', p.id, p)}</div>${p.opts.map((o, i) => { const n = Object.values(v).filter(z => z === i).length; return `<button class="${v[me] === i ? 'b' : 'g'}" style="width:100%;margin-top:6px;text-align:left" data-a="vote" data-id="${p.id}" data-i="${i}">${esc(o)} · ${n}</button><div class="bar" style="width:${tot ? Math.max(2, Math.round(n / tot * 100)) : 0}%"></div>`; }).join('')}</div>`;
+  }).join('');
+  const bd = S.bdays.map(b => { const [, m, d] = b.date.split('-').map(Number); const n = new Date(today.getFullYear(), m - 1, d); if (n < today) n.setFullYear(n.getFullYear() + 1); return {b, left: Math.round((n - today) / 864e5)}; })
+    .sort((a, b) => a.left - b.left).map(({b, left}) => `<div class="card row"><span><b>${esc(b.name)}</b> <span class="mu">${esc(b.date.slice(5))}</span></span><span><span class="pill">${left === 0 ? 'today' : left + ' day' + (left === 1 ? '' : 's')}</span>${x('bdays', b.id, b)}</span></div>`).join('');
+  const bo = S.board.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0)).map(n => `<div class="card row"><span>${esc(n.text)}<br><span class="mu">${esc(n.by)}</span></span>${x('board', n.id, n)}</div>`).join('');
+  const tt = DN.map((dn, i) => { const r = S.tt.filter(z => z.day === i).sort((a, b) => a.time.localeCompare(b.time)); return r.length ? `<div class="card"><b>${dn}</b>${r.map(z => `<div class="row mu"><span>${esc(z.time)} · ${esc(z.subj)}</span>${x('tt', z.id, z)}</div>`).join('')}</div>` : ''; }).join('');
+  let th = '', al = false;
+  try { th = localStorage.getItem('squad_theme') || ''; al = localStorage.getItem('squad_notify') === '1' && 'Notification' in window && Notification.permission === 'granted'; } catch (e) {}
+  const appCard = `<div class="card"><div class="row"><span>Theme</span><select id="thc" aria-label="Theme" style="width:auto"><option value="" ${th ? '' : 'selected'}>Device setting</option><option value="light" ${th === 'light' ? 'selected' : ''}>Light</option><option value="dark" ${th === 'dark' ? 'selected' : ''}>Dark</option></select></div>
+    <div class="row" style="margin-top:8px"><span class="mu">${al ? 'Alerts are on (while the app is open)' : 'Get an alert when an expense involves you'}</span>${al ? '' : '<button class="g" data-a="enableAlerts">Turn on alerts</button>'}</div>
+    <button class="g" style="margin-top:8px" data-a="installApp">Install app</button></div>`;
+  return `<h2>Pinned notes</h2>${bo || '<div class="mu">No notes yet.</div>'}<h2>When is everyone free?</h2>${hang}<h2>Polls</h2>${polls || '<div class="mu">No polls yet.</div>'}<h2>Birthdays</h2>${bd || '<div class="mu">No birthdays yet.</div>'}<h2>Timetable</h2>${tt || '<div class="mu">No classes yet.</div>'}<h2>App</h2>${appCard}`;
 }
 
 function goalView() {
@@ -267,20 +327,25 @@ function goalView() {
   const wkTotal = n => S.goals.reduce((a, g) => a + wk.filter(d => ((g.days || {})[dkey(d)] || []).includes(n)).length, 0);
   const board = names().map(n => ({n, w: wkTotal(n), t: total(n), best: Math.max(0, ...S.goals.map(g => streak(g, n)))})).sort((a, b) => b.w - a.w || b.t - a.t);
   const win = board[0] && board[0].w > 0 ? `<div class="card"><b>This week's leader: ${esc(board[0].n)}</b> <span class="mu">${board[0].w} check-ins</span></div>` : '';
-  const lb = board.map((b, i) => `<div class="card row"><span>${i + 1}. <b>${esc(b.n)}</b></span><span class="mu">${b.w} this week · ${b.t} all time · best streak ${b.best}</span></div>`).join('');
-  const goals = S.goals.map(g => {
-    const days = g.days || {}, done = (days[today] || []).includes(me), miss = names().filter(n => !(days[today] || []).includes(n));
-    const grid = names().map(n => `<div class="mu row"><span>${esc(n)} · streak ${streak(g, n)}</span><span>${last7.map(d => (days[dkey(d)] || []).includes(n) ? '●' : '○').join(' ')}</span></div>`).join('');
-    return `<div class="card"><div class="row"><b>${esc(g.title)}</b><span><button class="${done ? 'g' : 'b'}" data-a="check" data-id="${g.id}" data-done="${done ? 1 : 0}">${done ? 'Undo today' : 'Check in'}</button>${can(g) ? ` <button class="g" data-a="editG" data-id="${g.id}">Edit</button><button class="x" data-a="del" data-c="goals" data-id="${g.id}" aria-label="Delete goal">×</button>` : ''}</span></div>${grid}${miss.length ? `<div class="mu" style="margin-top:6px">Not yet today: ${miss.map(esc).join(', ')} <button class="g" data-a="nudgeG" data-id="${g.id}">Nudge</button></div>` : '<div class="mu">Everyone checked in today.</div>'}</div>`;
+  const wkeys = wk.map(dkey);
+  const wgs = S.wgoals.map(g => {
+    const who = ppl(g), inn = who.includes(me), mydone = ((g.days || {})[me] || []).includes(today);
+    return `<div class="card"><div class="row"><b>${esc(g.title)}</b> <span class="mu">${g.target} times a week</span></div>${who.map(n => { const c = ((g.days || {})[n] || []).filter(k => wkeys.includes(k)).length; return `<div class="mu row"><span>${esc(n)}</span><span>${c}/${g.target}${c >= g.target ? ' ✓' : ''}</span></div><div class="bar" style="width:${Math.max(2, Math.min(100, Math.round(c / g.target * 100)))}%"></div>`; }).join('')}<div class="row" style="margin-top:6px">${inn ? `<button class="${mydone ? 'g' : 'b'}" data-a="wcheck" data-id="${g.id}" data-done="${mydone ? 1 : 0}">${mydone ? 'Undo today' : 'Check in'}</button>` : '<span></span>'}<span><button class="g" data-a="joinG" data-c="wgoals" data-id="${g.id}" data-on="${inn ? 1 : 0}">${inn ? 'Leave' : 'Join'}</button>${can(g) ? ` <button class="x" data-a="del" data-c="wgoals" data-id="${g.id}" aria-label="Delete goal">×</button>` : ''}</span></div></div>`;
   }).join('');
-  return `${win}<h2>Goals</h2>${goals || '<div class="mu">No goals yet. Add one above.</div>'}<h2>Leaderboard</h2>${lb || '<div class="mu">Nobody yet.</div>'}`;
+  const lb = board.map((b, i) => `<div class="card row"><span>${i + 1}. <b>${esc(b.n)}</b>${badges(b.n)}</span><span class="mu">${b.w} this week · ${b.t} all time · best streak ${b.best}</span></div>`).join('');
+  const goals = S.goals.map(g => {
+    const days = g.days || {}, who = ppl(g), inn = who.includes(me), done = (days[today] || []).includes(me), miss = who.filter(n => !(days[today] || []).includes(n));
+    const grid = who.map(n => `<div class="mu row"><span>${esc(n)} · streak ${streak(g, n)}</span><span>${last7.map(d => (days[dkey(d)] || []).includes(n) ? '●' : '○').join(' ')}</span></div>`).join('');
+    return `<div class="card"><div class="row"><b>${esc(g.title)}</b><span>${inn ? `<button class="${done ? 'g' : 'b'}" data-a="check" data-id="${g.id}" data-done="${done ? 1 : 0}">${done ? 'Undo today' : 'Check in'}</button>` : ''} <button class="g" data-a="joinG" data-c="goals" data-id="${g.id}" data-on="${inn ? 1 : 0}">${inn ? 'Leave' : 'Join'}</button>${can(g) ? ` <button class="g" data-a="editG" data-id="${g.id}">Edit</button><button class="x" data-a="del" data-c="goals" data-id="${g.id}" aria-label="Delete goal">×</button>` : ''}</span></div>${grid}${miss.length ? `<div class="mu" style="margin-top:6px">Not yet today: ${miss.map(esc).join(', ')} <button class="g" data-a="nudgeG" data-id="${g.id}">Nudge</button></div>` : '<div class="mu">Everyone checked in today.</div>'}</div>`;
+  }).join('');
+  return `${win}<h2>Goals</h2>${goals || (wgs ? '' : '<div class="mu">No goals yet. Add one above.</div>')}${wgs ? '<h2>Weekly goals</h2>' + wgs : ''}<h2>Leaderboard</h2><div class="mu">🔥 7-day streak · 📚 10h study this week · 💪 20 check-ins</div>${lb || '<div class="mu">Nobody yet.</div>'}`;
 }
 
 function studyView() {
   const t0 = new Date().setHours(0, 0, 0, 0), ws = weekDays()[0].setHours(0, 0, 0, 0), ok = x => !sf || x.subj === sf;
   const fmt = m => Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
   const lb = names().map(n => ({n, m: S.sessions.filter(x => x.name === n && x.ts >= ws).reduce((a, x) => a + x.mins, 0)})).sort((a, b) => b.m - a.m)
-    .map((x, i) => `<div class="card row"><span>${i + 1}. <b>${esc(x.n)}</b></span><span class="mu">${fmt(x.m)} this week</span></div>`).join('');
+    .map((x, i) => `<div class="card row"><span>${i + 1}. <b>${esc(x.n)}</b>${badges(x.n)}</span><span class="mu">${fmt(x.m)} this week</span></div>`).join('');
   const tg = x => x.subj ? ` <span class="tag">${esc(x.subj)}</span>` : '';
   const dl = S.deadlines.filter(ok).sort((a, b) => a.date.localeCompare(b.date)).map(d => {
     const left = Math.round((new Date(d.date + 'T00:00') - t0) / 864e5);
@@ -297,6 +362,11 @@ function studyView() {
   return `<h2>Study this week</h2>${lb || '<div class="mu">Nobody yet.</div>'}<h2>Deadlines</h2>${dl || '<div class="mu">No deadlines yet.</div>'}<h2>Group to-do</h2>${td || '<div class="mu">Nothing to do yet.</div>'}<h2>Notes and links</h2>${nt || '<div class="mu">No notes yet.</div>'}`;
 }
 
+const upiOf = n => (S.members.find(m => m.name === n) || {}).upi;
+function badges(n) {
+  const ws = weekDays()[0].setHours(0, 0, 0, 0), mins = S.sessions.filter(x => x.name === n && x.ts >= ws).reduce((a, x) => a + x.mins, 0), best = Math.max(0, ...S.goals.map(g => streak(g, n)));
+  return (best >= 7 ? ' 🔥' : '') + (mins >= 600 ? ' 📚' : '') + (total(n) >= 20 ? ' 💪' : '');
+}
 function calcVal(x) {
   if (!x || !/^[0-9+\-*/.() ]+$/.test(x) || /(^|[^0-9.])0\d/.test(x)) return null;
   try { const v = Function('return (' + x + ')')(); return isFinite(v) ? Math.round(v * 100) / 100 : null; } catch (e) { return null; }
@@ -335,7 +405,7 @@ function runRecur() {
     if (r.last === m || now.getDate() < r.day) return;
     const id = 'rec_' + r.id + '_' + m;
     G.collection('recur').doc(r.id).update({last: m});
-    if (!S.expenses.some(e => e.id === id)) { const {id: _i, last, day, by, ...e} = r; G.collection('expenses').doc(id).set({...e, tripId: (featureState.group.activeTripId || 'trip_legacy'), ts: Date.now(), auto: true}); }
+    if (!S.expenses.some(e => e.id === id)) { const {id: _i, last, day, by, ...e} = r; G.collection('expenses').doc(id).set({...e, tripId: trip.id, ts: Date.now(), auto: true}); }
   });
 }
 const shr = (e, p) => e.shares ? (e.shares[p] || 0) : e.amount / e.split.length;
@@ -346,6 +416,69 @@ function hit(e) {
   return [e.desc, e.cat, e.paidBy, e.from, e.to, (e.split || []).join(' '), m].join(' ').toLowerCase().includes(q);
 }
 function copy(t) { (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Copied')).catch(() => prompt('Copy this:', t)); }
+
+const linkNote = e => { const x = e.linkedExpenseId && S.expenses.find(z => z.id === e.linkedExpenseId); return x ? ' for <b>' + esc(x.desc) + '</b>' : ''; };
+
+function perExp() {
+  const ex = tripExp(), real = ex.filter(e => e.type !== 'settle').sort((a, b) => (a.ts || 0) - (b.ts || 0)), sets = ex.filter(e => e.type === 'settle'), pairs = {};
+  real.forEach(e => (e.split || []).forEach(n => {
+    const a = shr(e, n); if (n === e.paidBy || a < 0.01) return;
+    const k = n + '\u0001' + e.paidBy; (pairs[k] = pairs[k] || []).push({e, n, due: a, pend: false});
+  }));
+  const out = [];
+  Object.keys(pairs).forEach(k => {
+    const [n, p] = k.split('\u0001'), list = pairs[k], mine = sets.filter(s => s.from === n && s.to === p);
+    let pool = 0;
+    mine.filter(s => s.status !== 'pending').forEach(s => {
+      const it = s.linkedExpenseId && list.find(x => x.e.id === s.linkedExpenseId);
+      if (it) { const t = Math.min(it.due, s.amount); it.due -= t; pool += s.amount - t; } else pool += s.amount;
+    });
+    list.forEach(it => { const t = Math.min(pool, it.due); it.due -= t; pool -= t; it.due = Math.round(it.due * 100) / 100; });
+    mine.filter(s => s.status === 'pending' && s.linkedExpenseId).forEach(s => { const it = list.find(x => x.e.id === s.linkedExpenseId); if (it) it.pend = true; });
+    list.forEach(it => { if (it.due > 0.01) out.push(it); });
+  });
+  return out;
+}
+
+function perExpHtml() {
+  const by = {};
+  perExp().forEach(it => (by[it.e.id] = by[it.e.id] || {e: it.e, rows: []}).rows.push(it));
+  const cards = Object.values(by).map(({e, rows}) => `<div class="card"><b>${esc(e.desc)}</b> <span class="mu">${money(e.amount)} · ${esc(e.paidBy)} paid</span><div class="chips" style="margin-top:6px">${rows.map(it => it.pend ? `<span class="tag">${esc(it.n)} · waiting</span>` : it.n === me ? `<button class="g" data-a="payExp" data-id="${e.id}" data-to="${esc(e.paidBy)}" data-amt="${it.due}">I paid ${money(it.due)}</button>` : e.paidBy === me ? `<button class="g" data-a="gotExp" data-id="${e.id}" data-from="${esc(it.n)}" data-amt="${it.due}">${esc(it.n)}: got ${money(it.due)}</button>` : `<span class="tag">${esc(it.n)} owes ${money(it.due)}</span>`).join(' ')}</div></div>`).join('');
+  return `<details id="pdet" style="margin-top:12px" ${perOpen ? 'open' : ''}><summary>Pay by expense (${Object.keys(by).length})</summary>${cards || '<div class="mu">Nothing owed on individual expenses.</div>'}<div class="mu">Payments here also reduce the totals above.</div></details>`;
+}
+
+function notify(title, body) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || localStorage.getItem('squad_notify') !== '1') return;
+    const f = () => { try { new Notification(title, {body}); } catch (e) {} };
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) navigator.serviceWorker.ready.then(r => r.showNotification(title, {body, icon: './icon.svg'})).catch(f); else f();
+  } catch (e) {}
+}
+function alertNew(sn) {
+  sn.docChanges().forEach(c => {
+    if (c.type !== 'added' || c.doc.metadata.hasPendingWrites) return;
+    const e = c.doc.data(); if (Date.now() - (e.ts || 0) > 120000) return;
+    if (e.type === 'settle') { if (e.status === 'pending' && e.to === me) notify('Squad: payment to confirm', e.from + ' says they paid you ' + money(e.amount)); }
+    else if ((e.split || []).includes(me) && e.paidBy !== me) notify('Squad: new expense', e.desc + ' ' + money(e.amount) + ' · ' + e.paidBy + ' paid');
+  });
+}
+
+function pomoGet() { try { return JSON.parse(localStorage.getItem('squad_pomo_' + G.id)); } catch (e) { return null; } }
+const mmss = n => Math.floor(n / 60) + ':' + pad(n % 60);
+function pomoTick() {
+  const p = pomoGet(), c = $('#pmC'), l = $('#pmL');
+  if (!p) { if (c) c.textContent = ''; return; }
+  let left = Math.ceil((p.end - Date.now()) / 1000);
+  if (left <= 0) {
+    if (left < -600) { try { localStorage.removeItem('squad_pomo_' + G.id); } catch (e) {} if (tab === 'study') shell(); return; }
+    if (p.mode === 'work') { G.collection('sessions').add({name: me, mins: p.work, subj: 'Pomodoro', ts: Date.now()}); p.mode = 'break'; toast('Focus block done. Take a ' + p.rest + ' min break.'); notify('Squad', 'Focus block done. Break time!'); }
+    else { p.mode = 'work'; toast('Break over. Back to focus.'); notify('Squad', 'Break over. Back to focus!'); }
+    p.end = Date.now() + (p.mode === 'work' ? p.work : p.rest) * 60000; left = Math.ceil((p.end - Date.now()) / 1000);
+    try { localStorage.setItem('squad_pomo_' + G.id, JSON.stringify(p)); if (navigator.vibrate) navigator.vibrate(300); } catch (e) {}
+  }
+  if (c) c.textContent = mmss(left);
+  if (l) l.textContent = p.mode === 'work' ? 'Focus' : 'Break';
+}
 
 function payAmt(d) {
   const a = Math.round(parseFloat(val('pa' + d.i)) * 100) / 100, left = parseFloat(d.amt);
@@ -380,21 +513,21 @@ const acts = {
     const f = $('#rc') && $('#rc').files[0], img = f ? await shrink(f) : null;
     if (editId) { G.collection('expenses').doc(editId).update({desc, amount, paidBy, split, cat, shares: shares || firebase.firestore.FieldValue.delete(), ...(img ? {img} : {})}); logA('edited "' + desc + '"'); editId = null; shell(); }
     else {
-      G.collection('expenses').add({desc, amount, paidBy, split, cat, ...(shares ? {shares} : {}), ...(img ? {img} : {}), tripId: (featureState.group.activeTripId || 'trip_legacy'), ts: Date.now()}); logA('added "' + desc + '" ' + money(amount));
+      G.collection('expenses').add({desc, amount, paidBy, split, cat, ...(shares ? {shares} : {}), ...(img ? {img} : {}), tripId: trip.id, ts: Date.now()}); logA('added "' + desc + '" ' + money(amount));
       if ($('#rp') && $('#rp').checked) { const now = new Date(); G.collection('recur').add({desc, amount, paidBy, split, cat, ...(shares ? {shares} : {}), day: Math.min(28, Math.max(1, parseInt(val('rd')) || 1)), last: now.getFullYear() * 100 + now.getMonth() + 1, by: me}); }
       shell();
     }
   },
   editExp(d) { editId = d.id; shell(); window.scrollTo(0, 0); },
   cancelEdit() { editId = null; shell(); },
-  settle(d) { const a = payAmt(d); if (a) { G.collection('expenses').add({type: 'settle', from: d.from, to: d.to, amount: a, tripId: (featureState.group.activeTripId || 'trip_legacy'), ts: Date.now()}); logA('received ' + money(a) + ' from ' + d.from); } },
-  paid(d) { const a = payAmt(d); if (a) { G.collection('expenses').add({type: 'settle', status: 'pending', from: d.from, to: d.to, amount: a, tripId: (featureState.group.activeTripId || 'trip_legacy'), ts: Date.now()}); logA('says they paid ' + d.to + ' ' + money(a)); } },
+  settle(d) { const a = payAmt(d); if (a) { G.collection('expenses').add({type: 'settle', from: d.from, to: d.to, amount: a, tripId: trip.id, ts: Date.now()}); logA('received ' + money(a) + ' from ' + d.from); } },
+  paid(d) { const a = payAmt(d); if (a) { G.collection('expenses').add({type: 'settle', status: 'pending', from: d.from, to: d.to, amount: a, tripId: trip.id, ts: Date.now()}); logA('says they paid ' + d.to + ' ' + money(a)); } },
   confirm(d) { const e = S.expenses.find(x => x.id === d.id); G.collection('expenses').doc(d.id).update({status: 'confirmed'}); if (e) logA('confirmed ' + money(e.amount) + ' from ' + e.from); },
   showImg(d) { const e = S.expenses.find(x => x.id === d.id); if (e && /^data:image\/jpeg;base64,/.test(e.img || '')) { const w = window.open(); if (w) { const i = w.document.createElement('img'); i.src = e.img; i.style.maxWidth = '100%'; w.document.body.appendChild(i); } } },
   editG(d) { const x = S.goals.find(y => y.id === d.id), t = (prompt('Goal name', x.title) || '').trim(); if (t) G.collection('goals').doc(d.id).update({title: t}); },
   editD(d) { const x = S.deadlines.find(y => y.id === d.id), t = (prompt('Title', x.title) || '').trim(), dt = (prompt('Date (YYYY-MM-DD)', x.date) || '').trim(); if (t && /^\d{4}-\d{2}-\d{2}$/.test(dt)) G.collection('deadlines').doc(d.id).update({title: t, date: dt}); },
   editT(d) { const x = S.todos.find(y => y.id === d.id), t = (prompt('Task', x.text) || '').trim(); if (t) G.collection('todos').doc(d.id).update({text: t}); },
-  nudgeG(d) { const g = S.goals.find(y => y.id === d.id), miss = names().filter(n => !((g.days || {})[dkey(new Date())] || []).includes(n)); copy('Squad goal "' + g.title + '": ' + miss.join(', ') + ' have not checked in today.'); },
+  nudgeG(d) { const g = S.goals.find(y => y.id === d.id), miss = ppl(g).filter(n => !((g.days || {})[dkey(new Date())] || []).includes(n)); copy('Squad goal "' + g.title + '": ' + miss.join(', ') + ' have not checked in today.'); },
   tStart() { try { localStorage.setItem('squad_timer_' + G.id, JSON.stringify({start: Date.now(), subj: val('ts')})); } catch (e) {} shell(); },
   tStop() {
     let x = null; try { x = JSON.parse(localStorage.getItem('squad_timer_' + G.id)); localStorage.removeItem('squad_timer_' + G.id); } catch (e) {}
@@ -412,9 +545,44 @@ const acts = {
     calcShow();
   },
   useCalc() { const v = calcVal(calc); if (v === null || v <= 0) return alert('Work out a positive amount first.'); $('#ea').value = v; recalcLast(); toast('Amount set to ' + money(v)); },
-  nudge(d) { copy('Hey ' + d.from + ', you owe me ' + money(parseFloat(d.amt)) + ' on Squad. Please pay when you can.'); },
+  nudge(d) { const u = upiOf(me); copy('Hey ' + d.from + ', you owe me ' + money(parseFloat(d.amt)) + ' on Squad. Please pay when you can.' + (u ? '\nUPI ID: ' + u + '\nPay: upi://pay?pa=' + encodeURIComponent(u) + '&pn=' + encodeURIComponent(me) + '&am=' + parseFloat(d.amt) + '&cu=INR' : '')); },
+  setUpi() {
+    const u = (prompt('Your UPI ID (like name@okhdfc)', upiOf(me) || '') || '').trim();
+    if (/^[\w.\-]{2,}@[\w]{2,}$/.test(u)) G.collection('members').doc(me.toLowerCase()).update({upi: u}).then(() => toast('UPI ID saved')); else if (u) alert('That does not look like a UPI ID.');
+  },
+  payUpi(d) {
+    const a = payAmt(d); if (!a) return;
+    const u = upiOf(d.to); if (!u) return alert(d.to + ' has not added a UPI ID yet.');
+    location.href = 'upi://pay?pa=' + encodeURIComponent(u) + '&pn=' + encodeURIComponent(d.to) + '&am=' + a + '&cu=INR&tn=Squad';
+  },
+  saveTpl() {
+    const desc = val('ed'), amount = parseFloat(val('ea')), split = [...document.querySelectorAll('.sp:checked')].map(x => x.value);
+    if (!desc || !(amount > 0) || !split.length) return alert('Fill in the description, amount and who to split with first.');
+    G.collection('tpl').add({desc, amount, cat: val('ec'), split, by: me}); toast('Template saved');
+  },
+  useTpl(d) {
+    const t = S.tpl.find(x => x.id === d.id); if (!t) return;
+    const split = t.split.filter(n => names().includes(n)); if (!split.length) return;
+    G.collection('expenses').add({desc: t.desc, amount: t.amount, paidBy: me, split, cat: t.cat, tripId: trip.id, ts: Date.now()});
+    logA('added "' + t.desc + '" ' + money(t.amount)); toast('Added ' + t.desc + ' ' + money(t.amount));
+  },
+  free(d) { const f = firebase.firestore.FieldValue; G.collection('free').doc(me.toLowerCase()).set({name: me, days: d.on === '1' ? f.arrayRemove(d.d) : f.arrayUnion(d.d)}, {merge: true}); },
+  vote(d) { G.collection('polls').doc(d.id).update(new firebase.firestore.FieldPath('votes', me), parseInt(d.i)); },
+  addG() {
+    const k = val('gk'), t = val('gx'), p = t.split('|').map(x => x.trim());
+    if (!t) return;
+    if (k === 'board') G.collection('board').add({text: t, by: me, ts: Date.now()});
+    else if (k === 'poll') { const o = (p[1] || '').split(',').map(x => x.trim()).filter(Boolean); if (!p[0] || o.length < 2) return alert('Use: Question | option 1, option 2'); G.collection('polls').add({q: p[0], opts: o, votes: {}, by: me, ts: Date.now()}); }
+    else if (k === 'bday') { if (!p[0] || !/^\d{4}-\d{2}-\d{2}$/.test(p[1] || '')) return alert('Use: Name | 2000-08-15'); G.collection('bdays').add({name: p[0], date: p[1], by: me}); }
+    else { const di = DN.findIndex(x => x.toLowerCase() === (p[0] || '').slice(0, 3).toLowerCase()); if (di < 0 || !p[1] || !p[2]) return alert('Use: Mon | 10:00 | Subject'); G.collection('tt').add({day: di, time: p[1], subj: p[2], by: me}); }
+    $('#gx').value = '';
+  },
+  theme() {
+    const dark = (document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark', t = dark ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t; try { localStorage.setItem('squad_theme', t); } catch (e) {}
+  },
   exportCsv() {
-    const rows = [['Date', 'Description', 'Category', 'Paid by', 'Amount', 'Split between']].concat(S.expenses.filter(e => e.type !== 'settle').sort((a, b) => (a.ts || 0) - (b.ts || 0)).map(e => [new Date(e.ts || 0).toISOString().slice(0, 10), e.desc, e.cat || 'Other', e.paidBy, e.amount, e.split.join('; ')]));
+    const rows = [['Date', 'Description', 'Category', 'Paid by', 'Amount', 'Split between']].concat(tripExp().filter(e => e.type !== 'settle').sort((a, b) => (a.ts || 0) - (b.ts || 0)).map(e => [new Date(e.ts || 0).toISOString().slice(0, 10), e.desc, e.cat || 'Other', e.paidBy, e.amount, e.split.join('; ')]));
     const csv = rows.map(r => r.map(c => '"' + String(c).replace(/"/g, '""') + '"').join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'})); a.download = 'squad-expenses.csv'; a.click();
   },
@@ -425,7 +593,45 @@ const acts = {
     const t = 'Squad ' + G.id + '\n' + (ds.length ? ds.map(d => d.from + ' owes ' + d.to + ' ' + money(d.amt)).join('\n') : 'Everyone is settled up!');
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Summary copied')).catch(() => prompt('Copy this:', t));
   },
-  addGoal() { const t = val('gt'); if (t) { G.collection('goals').add({title: t, days: {}, by: me}); $('#gt').value = ''; } },
+  addGoal() {
+    const t = val('gt'), who = [...document.querySelectorAll('.gw:checked')].map(x => x.value);
+    if (!t) return alert('Give the goal a name.');
+    if (!who.length) return alert('Pick at least one person.');
+    if (val('gty') === 'w') { const n = parseInt(val('gtn'), 10); if (!(n >= 1 && n <= 7)) return alert('Times per week must be 1 to 7.'); G.collection('wgoals').add({title: t, target: n, who, days: {}, by: me}); }
+    else G.collection('goals').add({title: t, days: {}, who, by: me});
+    $('#gt').value = '';
+  },
+  wcheck(d) { const f = firebase.firestore.FieldValue, k = dkey(new Date()); G.collection('wgoals').doc(d.id).update(new firebase.firestore.FieldPath('days', me), d.done === '1' ? f.arrayRemove(k) : f.arrayUnion(k)); },
+  joinG(d) {
+    const g = (d.c === 'wgoals' ? S.wgoals : S.goals).find(x => x.id === d.id); if (!g) return;
+    const cur = ppl(g), next = d.on === '1' ? cur.filter(n => n !== me) : [...new Set([...cur, me])];
+    if (!next.length) return alert('A goal needs at least one person.');
+    G.collection(d.c).doc(d.id).update({who: next});
+  },
+  payExp(d) { const a = parseFloat(d.amt); if (!(a > 0)) return; G.collection('expenses').add({type: 'settle', status: 'pending', from: me, to: d.to, amount: a, linkedExpenseId: d.id, tripId: trip.id, ts: Date.now()}); logA('says they paid ' + d.to + ' ' + money(a)); toast('Sent. Waiting for ' + d.to + ' to confirm.'); },
+  gotExp(d) { const a = parseFloat(d.amt); if (!(a > 0)) return; G.collection('expenses').add({type: 'settle', from: d.from, to: me, amount: a, linkedExpenseId: d.id, tripId: trip.id, ts: Date.now()}); logA('received ' + money(a) + ' from ' + d.from); },
+  async archiveTrip() {
+    if (owner !== me) return alert('Only the group admin can close a trip.');
+    const old = trip.name, real = tripExp().filter(e => e.type !== 'settle'), left = debts().map(d => ({from: d.from, to: d.to, amt: Math.round(d.amt * 100) / 100}));
+    if (!confirm('Close "' + old + '" and start a new trip?' + (left.length ? '\n\n' + left.length + ' unsettled payment(s) will not carry over. They stay saved under Past trips.' : ''))) return;
+    const nm = val('tn') || 'New trip';
+    await G.collection('trips').doc(trip.id).set({name: old, closedAt: Date.now(), count: real.length, total: real.reduce((a, e) => a + e.amount, 0), left, by: me});
+    await G.set({activeTripId: 'trip_' + Date.now(), activeTripName: nm}, {merge: true});
+    logA('closed trip "' + old + '"'); toast('Started "' + nm + '"');
+  },
+  pomo() {
+    const k = 'squad_pomo_' + G.id;
+    if (pomoGet()) { try { localStorage.removeItem(k); } catch (e) {} shell(); return; }
+    const work = Math.min(180, Math.max(1, parseInt(val('pw'), 10) || 25)), rest = Math.min(60, Math.max(1, parseInt(val('pr'), 10) || 5));
+    try { localStorage.setItem(k, JSON.stringify({mode: 'work', work, rest, end: Date.now() + work * 60000})); } catch (e) {}
+    shell();
+  },
+  enableAlerts() {
+    if (!('Notification' in window)) return alert('Alerts are not supported on this browser.');
+    Notification.requestPermission().then(r => { if (r === 'granted') { try { localStorage.setItem('squad_notify', '1'); } catch (e) {} notify('Squad', 'Alerts are on.'); fill(); } else alert('Alerts are blocked. Allow notifications for this site in your browser settings.'); });
+  },
+  installApp() { if (window.squadPrompt) { window.squadPrompt.prompt(); window.squadPrompt = null; } else alert('Open your browser menu and choose "Install app" or "Add to Home screen".'); },
+
   check(d) {
     const f = firebase.firestore.FieldValue;
     G.collection('goals').doc(d.id).update('days.' + dkey(new Date()), d.done === '1' ? f.arrayRemove(me) : f.arrayUnion(me));
@@ -446,11 +652,17 @@ const acts = {
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-a]');
   if (!b || b.type === 'checkbox') return;
+  const f = document.activeElement;
+  if (f && f !== b && f.tagName === 'INPUT' && f.type !== 'checkbox' && f.blur) f.blur();
   if (acts[b.dataset.a]) acts[b.dataset.a](b.dataset);
 });
 document.addEventListener('change', e => {
   if (e.target.dataset.a === 'todo') acts.todo(e.target.dataset);
   if (e.target.id === 'sf') { sf = e.target.value; fill(); }
+  if (e.target.id === 'mf') { mf = e.target.value; fill(); }
+  if (e.target.id === 'gk') $('#gx').placeholder = GH[e.target.value];
+  if (e.target.id === 'gty') $('#gtn').style.display = e.target.value === 'w' ? 'block' : 'none';
+  if (e.target.id === 'thc') { try { if (e.target.value) { localStorage.setItem('squad_theme', e.target.value); document.documentElement.dataset.theme = e.target.value; } else { localStorage.removeItem('squad_theme'); delete document.documentElement.dataset.theme; } } catch (x) {} }
   if (e.target.id === 'em') $('#shw').style.display = e.target.value === 'Equal' ? 'none' : 'block';
   if (e.target.id === 'em' || (e.target.classList && e.target.classList.contains('sp'))) recalcLast();
   if (e.target.id === 'gs') {
@@ -461,17 +673,22 @@ document.addEventListener('change', e => {
     location.reload();
   }
 });
+document.addEventListener('toggle', e => { if (e.target.id === 'pdet') perOpen = e.target.open; }, true);
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { q = e.target.value.toLowerCase(); fill(); }
   if (e.target.id === 'ea' || (e.target.classList && e.target.classList.contains('shv'))) { if (e.target.dataset.auto) e.target.dataset.auto = ''; recalcLast(); }
 });
 
 setInterval(() => {
-  const t = $('#tm'); if (!t || !G) return;
+  if (!G) return;
+  pomoTick();
+  const t = $('#tm'); if (!t) return;
   try { const x = JSON.parse(localStorage.getItem('squad_timer_' + G.id)); if (x) { const n = Math.floor((Date.now() - x.start) / 1000); t.textContent = Math.floor(n / 3600) + ':' + pad(Math.floor(n % 3600 / 60)) + ':' + pad(n % 60); } else t.textContent = ''; } catch (e) {}
 }, 1000);
+try { const th = localStorage.getItem('squad_theme'); if (th) document.documentElement.dataset.theme = th; } catch (e) {}
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); window.squadPrompt = e; });
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(() => {});
 boot();
 </script>
-<script src="./features.js"></script>
 </body>
 </html>
